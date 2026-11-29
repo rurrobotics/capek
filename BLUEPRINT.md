@@ -1034,7 +1034,7 @@ as work progresses.
 - [x] `feat(core): add button, output and HC-SR04 components`
 - [x] `feat(core): add sensor triggers`
 
-### M2: RP platform
+### M2: RP platform (done)
 
 - [x] `chore: add capek-rp crate and make capek a facade`
 - [x] `feat(rp): add RpCtx, chip setup and resource allocation`
@@ -1152,14 +1152,16 @@ back after the next reset.
 ## Open points and assumptions
 
 - 1 ms slices and a 20 ms `Buffered` horizon should be fine on the RP2040 at up
-  to about 2000 steps per second per axis. This is to be measured in M2.
+  to about 2000 steps per second per axis. This is to be measured on hardware
+  once the step strategies land in M3.
 - A 1 MHz tick gives a 31-bit delay range of about 35 minutes per step.
 - `Precomputed` needs `max_steps × 4 bytes × axes` of RAM and is opt-in.
 - Erasing PIO state machine types inside the RP drivers costs one `match` per
   DMA chunk of 32 words; the DMA channel is already erased by embassy-rp. The
-  cost is to be measured on hardware in M2.
+  cost is to be measured on hardware.
 - How the compile-time resource check is expressed generically, so the macro
-  stays platform-neutral, is to be settled in M2 and M4.
+  stays platform-neutral, is to be settled in M4. `capek-rp` exposes the chip
+  totals it checks against: `PIO_BLOCKS`, `STATE_MACHINES` and `DMA_CHANNELS`.
 - With `robot!` and `#[capek::main]`, the macro generates the firmware's single
   `bind_interrupts!`. How the user adds their own handlers to it, such as for
   a DMA channel used by async SPI, is to be settled in M4.
