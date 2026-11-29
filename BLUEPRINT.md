@@ -1044,7 +1044,7 @@ as work progresses.
 - [x] `feat(rp): implement Platform for RP`
 - [x] `feat: add component aliases for the selected platform`
 - [x] `feat(examples): add stepper examples for RP2040 and RP2350`
-- [ ] `ci: build capek-rp and the examples`
+- [x] `ci: build capek-rp and the examples`
 
 ### M3: Commands and components
 

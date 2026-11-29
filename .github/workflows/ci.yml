@@ -41,4 +41,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.chip }}
-      - run: cargo clippy -p capek --features ${{ matrix.chip }} --target ${{ matrix.target }}
+      # Lints the examples and every workspace crate they pull in: capek,
+      # capek-rp and capek-core. The build links them, checking the linker scripts.
+      - run: cargo clippy -p capek-examples --features ${{ matrix.chip }} --target ${{ matrix.target }}
+      - run: cargo build -p capek-examples --release --features ${{ matrix.chip }} --target ${{ matrix.target }}
