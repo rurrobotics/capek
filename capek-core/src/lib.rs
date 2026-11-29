@@ -10,6 +10,7 @@
 #![cfg_attr(not(test), no_std)]
 #![warn(missing_docs)]
 
+pub mod command;
 pub mod components;
 pub mod driver;
 pub mod filter;

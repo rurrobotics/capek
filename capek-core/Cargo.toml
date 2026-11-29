@@ -7,10 +7,13 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+embassy-sync.workspace = true
 embedded-hal.workspace = true
 embedded-hal-async.workspace = true
 heapless.workspace = true
 libm = { version = "0.2.16", default-features = false }
 
 [dev-dependencies]
+# The std critical section, for the command mutex in host tests.
+critical-section = { workspace = true, features = ["std"] }
 embassy-futures.workspace = true

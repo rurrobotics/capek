@@ -413,30 +413,45 @@ writers.
 
 ```rust
 pub struct CommandMutex<C: Command, P: Policy = PerWriterHold>;
-pub struct Writer<C>;                              // a writer identity plus the mutex
+pub struct Writer<'a, C, P = PerWriterHold>;      // a writer identity plus the mutex
 
-impl<C> Writer<C> {
+impl<C, P> Writer<'_, C, P> {
     pub fn send(&self, cmd: C) -> Seq;             // synchronous, usable in callbacks
-    pub async fn call(&self, cmd: C) -> Outcome;   // send and await completion
+    pub async fn call(self, cmd: C) -> Outcome;    // send and await completion
 }
 
 impl<C, P> CommandMutex<C, P> {                    // used by the component task
-    pub async fn next(&self) -> Event<C>;
-    pub fn report(&self, seq: Seq, status: Status);
+    pub async fn next(&self) -> Event<C>;          // Run(seq, cmd), Pause, Resume, Abort
+    pub fn done(&self, seq: Seq);                  // the goal ran to its end
+    pub fn status(&self) -> Status;
 }
 
-pub trait Command { fn class(&self) -> Class; }   // Hold, Release, Abort or Goal
-pub trait Policy  { fn decide(&mut self, writer: WriterId, class: Class) -> Decision; }
+pub trait Command { fn class(&self) -> Class; }   // Goal, Hold, Release or Abort
+pub trait Policy {
+    fn decide(&mut self, writer: WriterId, class: Class) -> Decision; // Reject, Accept, Preempt
+    fn holders(&self) -> Holders;
+}
 ```
 
 - `send` never blocks, so a sensor callback can call it.
-- `call` sends a command and waits until the component reports it done.
-  Dropping the `call` future sends `Abort`, so `select` and timeouts still
-  cancel motion across the task boundary.
-- The component reports a status that anyone can observe:
-  `Idle`, `Running(seq)`, `Held(holders)` or `Done(seq, outcome)`.
-- Every writer has its own identity. The macro assigns one to the strategy
-  handle, to each sensor callback and to the link.
+- `call` sends a command and waits for its `Outcome`: `Completed`, `Aborted`,
+  `Replaced` or `Rejected`. Dropping the `call` future aborts that goal, so
+  `select` and timeouts still cancel motion across the task boundary. `call`
+  takes the writer by value, a copy, so the future borrows only the mutex.
+- The component task waits on `next` and reacts to each `Event`. `Run` comes
+  only while no goal runs; a goal that replaces a running one arrives as
+  `Abort` followed by `Run`. Holds and releases that cancel out before the
+  component looks produce no event.
+- The policy owns the holds. It decides on every command from the writer and
+  the class alone: `Reject`, `Accept`, or for a goal `Preempt`, which replaces
+  the running goal instead of waiting for it. An abort drops the running and
+  the waiting goal; whether it also clears holds is up to the policy.
+- The status anyone can observe is `Idle`, `Running(seq)`, `Held(holders)` or
+  `Done(seq, outcome)`.
+- Every writer has its own identity, from 0 to 31. The macro assigns one to
+  the strategy handle, to each sensor callback and to the link.
+- The mutex is built on an `embassy-sync` blocking mutex with a critical
+  section, plus wakers for the component and for waiting `call`s.
 
 ### Arbitration policies
 
@@ -445,7 +460,7 @@ per mutex with `policy:` and defaults to `PerWriterHold`.
 
 | Policy | Behaviour | Good for |
 |---|---|---|
-| `PerWriterHold` | `Stop` adds that writer's hold. `Start` removes only that writer's hold. Motion runs when no holds remain. New goals are accepted and wait while held. | Safety stops: the strategy cannot release a hold set by the proximity sensor. |
+| `PerWriterHold` | `Stop` adds that writer's hold. `Start` removes only that writer's hold. Motion runs when no holds remain. A new goal replaces the running one; while held, it is accepted and waits. `Abort` keeps the holds. | Safety stops: the strategy cannot release a hold set by the proximity sensor. |
 | `LastWins` | One slot. The newest command replaces the pending one. | Components with a single writer. |
 | `Priority` | Each writer has a level. A command is accepted only at or above the current owner's level, until the owner releases. | Layered control, such as safety above link above strategy. |
 
@@ -1048,7 +1063,7 @@ as work progresses.
 
 ### M3: Commands and components
 
-- [ ] `feat(core): add command mutex`
+- [x] `feat(core): add command mutex`
 - [ ] `feat(core): add arbitration policies`
 - [ ] `feat(core): add Build, Ctx and Module traits`
 - [ ] `feat(core): add step strategies`
