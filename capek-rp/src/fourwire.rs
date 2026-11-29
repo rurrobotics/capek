@@ -19,7 +19,8 @@
 //! delays are capped at 2^28 − 1 ticks, about 268 s.
 //!
 //! The four coil pins must be consecutive GPIOs, in the order the sequence
-//! energises them: on a ULN2003 board, `IN1` to `IN4`.
+//! energises them: on a ULN2003 board, `IN1` to `IN4`. They are passed as a
+//! tuple, since each GPIO is a type of its own.
 //!
 //! ```ignore
 //! use capek_core::driver::{StepWord, StepperDriver};
@@ -29,7 +30,7 @@
 //! let mut ctx = RpCtx::new().pio0(p.PIO0, Irqs).dma(p.DMA_CH0, Irqs);
 //! let mut driver = PioFourWire::new(
 //!     &mut ctx,
-//!     [p.PIN_2, p.PIN_3, p.PIN_4, p.PIN_5],
+//!     (p.PIN_2, p.PIN_3, p.PIN_4, p.PIN_5),
 //!     Mode::HalfStep,
 //! );
 //!
@@ -109,7 +110,12 @@ const _: () = assert!(!has_all_on(&FULL_STEP) && !has_all_on(&HALF_STEP));
 /// block if it is not there yet.
 fn machine<'d, P: Instance, const N: usize>(
     slot: Slot<'_, 'd, P, N>,
-    coils: [Peri<'d, impl PioPin + 'd>; 4],
+    coils: (
+        Peri<'d, impl PioPin + 'd>,
+        Peri<'d, impl PioPin + 'd>,
+        Peri<'d, impl PioPin + 'd>,
+        Peri<'d, impl PioPin + 'd>,
+    ),
 ) -> Machine<'d, P, N> {
     let Slot {
         common,
@@ -137,7 +143,12 @@ fn machine<'d, P: Instance, const N: usize>(
         );
         common.load_program(&prg.program)
     });
-    let coils = coils.map(|pin| common.make_pio_pin(pin));
+    let coils = [
+        common.make_pio_pin(coils.0),
+        common.make_pio_pin(coils.1),
+        common.make_pio_pin(coils.2),
+        common.make_pio_pin(coils.3),
+    ];
     let coils = [&coils[0], &coils[1], &coils[2], &coils[3]];
     sm.set_pin_dirs(Direction::Out, &coils);
     sm.set_pins(Level::Low, &coils);
@@ -179,7 +190,16 @@ impl<'d> PioFourWire<'d> {
     ///
     /// If `ctx` has no free state machine or no free DMA channel, or if the
     /// coil pins are not consecutive.
-    pub fn new(ctx: &mut RpCtx<'d>, coils: [Peri<'d, impl PioPin + 'd>; 4], mode: Mode) -> Self {
+    pub fn new(
+        ctx: &mut RpCtx<'d>,
+        coils: (
+            Peri<'d, impl PioPin + 'd>,
+            Peri<'d, impl PioPin + 'd>,
+            Peri<'d, impl PioPin + 'd>,
+            Peri<'d, impl PioPin + 'd>,
+        ),
+        mode: Mode,
+    ) -> Self {
         let dma = ctx.take_dma().expect("RpCtx has no free DMA channel");
         let sm = ctx.take_sm().expect("RpCtx has no free state machine");
         Self::from_parts(sm, dma, coils, mode)
@@ -194,10 +214,15 @@ impl<'d> PioFourWire<'d> {
     pub fn from_parts(
         sm: SmSlot<'_, 'd>,
         dma: Channel<'d>,
-        coils: [Peri<'d, impl PioPin + 'd>; 4],
+        coils: (
+            Peri<'d, impl PioPin + 'd>,
+            Peri<'d, impl PioPin + 'd>,
+            Peri<'d, impl PioPin + 'd>,
+            Peri<'d, impl PioPin + 'd>,
+        ),
         mode: Mode,
     ) -> Self {
-        let base = coils[0].pin();
+        let base = coils.0.pin();
         let inner: Inner<'d> = variants!(from_slot!(sm, slot => machine(slot, coils)));
         Self {
             feeder: Feeder::new(inner, dma),
