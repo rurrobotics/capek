@@ -1,14 +1,20 @@
 //! capek: a small robotics framework for Embassy.
 //!
-//! This crate is the chip-facing half of capek. It will re-export everything from
-//! [`capek_core`] and will hold the RP2040/RP2350 drivers that implement the
-//! core capability traits.
+//! This is the crate users depend on. It re-exports everything from
+//! [`capek_core`] and the platform selected by a feature.
 //!
-//! Exactly one chip feature must be enabled: `rp2040` or `rp2350`.
+//! Exactly one platform feature must be enabled: `rp2040` or `rp2350`.
 #![no_std]
+#![warn(missing_docs)]
 
 #[cfg(not(any(feature = "rp2350", feature = "rp2040")))]
-compile_error!("capek: enable exactly one chip feature: `rp2350` or `rp2040`");
+compile_error!("capek: enable exactly one platform feature: `rp2350` or `rp2040`");
 
 #[cfg(all(feature = "rp2350", feature = "rp2040"))]
 compile_error!("capek: features `rp2350` and `rp2040` are mutually exclusive");
+
+pub use capek_core::*;
+
+/// The RP2040 and RP2350 platform crate.
+#[cfg(any(feature = "rp2040", feature = "rp2350"))]
+pub use capek_rp as rp;

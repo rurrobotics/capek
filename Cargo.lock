@@ -100,8 +100,7 @@ name = "capek"
 version = "0.1.0"
 dependencies = [
  "capek-core",
- "embassy-rp",
- "portable-atomic",
+ "capek-rp",
 ]
 
 [[package]]
@@ -122,6 +121,15 @@ version = "0.1.0"
 [[package]]
 name = "capek-proto"
 version = "0.1.0"
+
+[[package]]
+name = "capek-rp"
+version = "0.1.0"
+dependencies = [
+ "capek-core",
+ "embassy-rp",
+ "portable-atomic",
+]
 
 [[package]]
 name = "cfg-if"

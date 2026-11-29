@@ -1,0 +1,18 @@
+[package]
+name = "capek-rp"
+description = "RP2040 and RP2350 platform for capek: drivers, chip setup and resource allocation."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+rp2350 = ["embassy-rp/rp235xa"]
+rp2040 = ["embassy-rp/rp2040", "dep:portable-atomic"]
+
+[dependencies]
+capek-core.workspace = true
+embassy-rp = { version = "0.10.0", default-features = false }
+portable-atomic = { version = "1.15.0", features = [
+    "critical-section",
+], optional = true }

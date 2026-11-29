@@ -1,18 +1,15 @@
 [package]
 name = "capek"
-description = "Embassy-based robotics framework: RP2040/RP2350 backend and facade over capek-core."
+description = "Embassy-based robotics framework: the facade over capek-core and the selected platform."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
 [features]
-rp2350 = ["embassy-rp/rp235xa"]
-rp2040 = ["embassy-rp/rp2040", "dep:portable-atomic"]
+rp2350 = ["dep:capek-rp", "capek-rp/rp2350"]
+rp2040 = ["dep:capek-rp", "capek-rp/rp2040"]
 
 [dependencies]
 capek-core.workspace = true
-embassy-rp = { version = "0.10.0", default-features = false }
-portable-atomic = { version = "1.15.0", features = [
-    "critical-section",
-], optional = true }
+capek-rp = { workspace = true, optional = true }

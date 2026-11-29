@@ -1013,7 +1013,7 @@ as work progresses.
 
 ### M2: RP platform
 
-- [ ] `chore: add capek-rp crate and make capek a facade`
+- [x] `chore: add capek-rp crate and make capek a facade`
 - [ ] `feat(rp): add RpCtx, chip setup and resource allocation`
 - [ ] `feat(rp): add PIO step/dir stepper driver`
 - [ ] `feat(rp): add PIO four-wire stepper driver`
