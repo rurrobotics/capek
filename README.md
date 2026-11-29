@@ -46,6 +46,76 @@ platform crate.
 The full architecture and the commit-by-commit plan of action are in
 [BLUEPRINT.md](BLUEPRINT.md). This section is the short version.
 
+### Architecture
+
+Your firmware talks only to `capek`. `capek` re-exports the hardware-free
+core and picks the platform crate for the selected chip. The core defines
+the driver traits, and the platform crate implements them on the hardware.
+Dashed parts are planned.
+
+```mermaid
+flowchart TB
+    subgraph app["Your firmware"]
+        robot["robot! block<br/>what is wired where"]
+        strategy["strategy<br/>async fns calling components"]
+    end
+
+    subgraph macros["capek-macros"]
+        gen["robot! and capek::main<br/>generate setup, tasks and topics"]
+    end
+
+    subgraph facade["capek"]
+        alias["platform selection<br/>component aliases: Stepper, Servo,<br/>Button, Output, Hcsr04"]
+    end
+
+    subgraph core_crate["capek-core: no chip HAL, tested on the host"]
+        comps["components<br/>Stepper, Servo, Button, Output, Hcsr04"]
+        later["command mutexes, Drivetrain,<br/>Gripper, Proximity, Starter"]
+        motion["motion<br/>profiles, paths, waypoint routes,<br/>speed planner, StepGen"]
+        support["units, filters, PID, triggers"]
+        traits["driver traits<br/>StepperDriver, ServoDriver, PulseTimer,<br/>embedded-hal pins"]
+        platform["Platform trait<br/>one driver per kind of component"]
+    end
+
+    subgraph rp["capek-rp"]
+        rpimpl["Rp: Platform"]
+        drivers["PioStepDir, PioFourWire,<br/>PwmServo, PulseTimer"]
+        ctx["RpCtx<br/>PIO blocks and DMA channels"]
+    end
+
+    hal["embassy-rp<br/>PIO, DMA, PWM, GPIO, timers"]
+    chip[("RP2040 / RP2350")]
+
+    proto["capek-proto<br/>wire types"]
+    host["host controller"]
+    contrib["capek-contrib<br/>OTA updates"]
+
+    robot --> gen
+    gen -->|expands to code using| alias
+    strategy --> alias
+    alias -->|re-exports| comps
+    alias -->|selects| rpimpl
+    alias -.->|ota feature| contrib
+    motion -->|StepWord stream| comps
+    support --> comps
+    later --> comps
+    comps --> traits
+    platform --> traits
+    rpimpl -->|implements| platform
+    rpimpl --> drivers
+    drivers -->|implement| traits
+    drivers --> ctx
+    drivers --> hal
+    ctx --> hal
+    hal --> chip
+    rp -.->|link over USB or Wi-Fi| proto
+    proto -.- host
+
+    classDef planned stroke-dasharray: 5 5
+    class gen,later,proto,host,contrib planned
+    style macros stroke-dasharray: 5 5
+```
+
 ### Components and drivers
 
 - A **component** is what you write in a `robot!` block: `Stepper`, `Servo`,
@@ -118,6 +188,58 @@ Motion is split into three independent choices:
 Step timings are streamed to the hardware. The RP backend uses PIO and DMA,
 so pulse timing never depends on the CPU, and both wheels stay synchronised
 in time even on curves.
+
+The motion stack, from describing a move to the step pins. The path and the
+profile are planned once per move; the rest runs once per 1 ms slice. Dashed
+parts are planned.
+
+```mermaid
+flowchart TB
+    drivetrain["Drivetrain<br/>forward, turn, follow"]
+    strategy["step strategy<br/>Buffered, Realtime or Precomputed"]
+
+    subgraph describe["Describe the move"]
+        path["path<br/>Line, Turn, or a RoutePath<br/>through waypoints"]
+        profile["profile<br/>Trapezoid, Power, Sine, SCurve,<br/>Constant, FastTrapezoid, FastPower"]
+    end
+
+    subgraph plan["Plan, once per move"]
+        spans["spans<br/>curves get scaled limits so<br/>neither wheel goes too fast"]
+        speeds["plan_speeds<br/>junction speeds from a backward<br/>and a forward pass"]
+    end
+
+    subgraph run["Run, once per 1 ms slice"]
+        trajectory["Trajectory.advance<br/>distance s and speed v along the path"]
+        axes["path.axes<br/>position of every wheel at s"]
+        stepgen["StepGen.slice<br/>one StepWord per step:<br/>direction and delay in ticks"]
+    end
+
+    subgraph hw["Hardware side"]
+        stepper["Stepper component<br/>flips inverted motors, counts position"]
+        driver["StepperDriver<br/>PioStepDir or PioFourWire"]
+        dma["DMA, 32 words per chunk<br/>into an 8-word PIO FIFO"]
+        pio["PIO program, 1 MHz<br/>step pulse or coil pattern"]
+    end
+
+    pins(["STEP and DIR pins, or four coil pins"])
+
+    drivetrain -.-> describe
+    strategy -.->|decides when it runs| run
+    path --> spans
+    profile --> speeds
+    spans --> speeds
+    speeds -->|pieces| trajectory
+    trajectory --> axes
+    axes --> stepgen
+    stepgen -->|StepWords| stepper
+    stepper --> driver
+    driver --> dma
+    dma --> pio
+    pio --> pins
+
+    classDef planned stroke-dasharray: 5 5
+    class drivetrain,strategy planned
+```
 
 ### The `robot!` block (planned)
 
