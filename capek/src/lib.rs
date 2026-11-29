@@ -1,7 +1,11 @@
 //! capek: a small robotics framework for Embassy.
 //!
 //! This is the crate users depend on. It re-exports everything from
-//! [`capek_core`] and the platform selected by a feature.
+//! [`capek_core`] and the platform selected by a feature, and names the
+//! components with that platform's drivers filled in: [`Stepper`] is
+//! `capek_core::Stepper<StepDir>`, [`Button`] is a button on the platform's
+//! input pin, and so on. The generic components stay available under
+//! [`components`].
 //!
 //! Exactly one platform feature must be enabled: `rp2040` or `rp2350`.
 #![no_std]
@@ -18,3 +22,31 @@ pub use capek_core::*;
 /// The RP2040 and RP2350 platform crate.
 #[cfg(any(feature = "rp2040", feature = "rp2350"))]
 pub use capek_rp as rp;
+
+use capek_core::platform::Platform;
+
+/// The platform selected by the chip feature.
+#[cfg(any(feature = "rp2040", feature = "rp2350"))]
+pub type Selected = capek_rp::Rp;
+
+/// Stepper driver for step/dir wiring on the selected platform.
+pub type StepDir = <Selected as Platform>::StepDir;
+
+/// Stepper driver for four coil pins on the selected platform.
+pub type FourWire = <Selected as Platform>::FourWire;
+
+/// A stepper, on [`StepDir`] unless another driver is named, such as
+/// `Stepper<FourWire>`.
+pub type Stepper<D = StepDir> = capek_core::Stepper<D>;
+
+/// A servo, on the selected platform's servo driver unless another is named.
+pub type Servo<D = <Selected as Platform>::Servo> = capek_core::Servo<D>;
+
+/// A button or switch on the selected platform's input pin.
+pub type Button = capek_core::Button<<Selected as Platform>::Input>;
+
+/// A digital output on the selected platform's output pin.
+pub type Output = capek_core::Output<<Selected as Platform>::Output>;
+
+/// An HC-SR04 on the selected platform's pulse timer.
+pub type Hcsr04 = capek_core::Hcsr04<<Selected as Platform>::PulseTimer>;
