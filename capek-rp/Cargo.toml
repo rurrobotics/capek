@@ -12,7 +12,11 @@ rp2040 = ["embassy-rp/rp2040", "dep:portable-atomic"]
 
 [dependencies]
 capek-core.workspace = true
-embassy-rp = { version = "0.10.0", default-features = false }
+embassy-rp = { version = "0.10.0", default-features = false, features = [
+    "rt",
+    "time-driver",
+    "critical-section-impl",
+] }
 portable-atomic = { version = "1.15.0", features = [
     "critical-section",
 ], optional = true }

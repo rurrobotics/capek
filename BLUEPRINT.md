@@ -335,12 +335,25 @@ lift: Stepper {
   on hardware PWM leave the PIO state machines to the steppers; ninja's
   servos used PIO through `PioPwm`.
 - `PulseTimer` triggers and times an echo with `embassy_time`.
-- `RpCtx` owns the PIO blocks, loads each PIO program once, and hands out state
-  machines and DMA channels in order.
+- `RpCtx` holds the PIO blocks and DMA channels capek may use, and hands out
+  state machines and DMA channels in order, or a specific one when a
+  `driver:` block names it. It holds only the subset it is given, as
+  `RpCtx::new().pio0(p.PIO0, Irqs).dma(p.DMA_CH0, Irqs)`. Everything left out
+  stays in `Peripherals` for plain embassy-rp code, such as async SPI with DMA
+  or a PIO program of your own. A whole PIO block is the smallest unit it
+  takes. Each state machine comes with the block's shared `Common`, to load
+  programs and claim pins, and with the PIO interrupt flag of the same number.
+- `RpCtx` binds no interrupts. embassy-rp allows one `bind_interrupts!` per
+  interrupt line, and every DMA channel shares `DMA_IRQ_0`, so the firmware's
+  single `bind_interrupts!` covers both capek's resources and the user's.
+- Each PIO program is loaded once per block, by the first driver that needs
+  it.
 - Each driver declares how many state machines and DMA channels it needs.
   Generated code checks the total against the chip at compile time, so running
   out is a compile error rather than a panic at boot.
-- Chip setup emits the RP2040 boot code or the RP2350 binary info.
+- Chip setup comes from embassy-rp's `rt` feature, which emits the RP2040
+  boot loader or the RP2350 image definition. `capek-rp` enables it together
+  with the time driver and the critical section implementation.
 
 ## Runtime model
 
@@ -1014,7 +1027,7 @@ as work progresses.
 ### M2: RP platform
 
 - [x] `chore: add capek-rp crate and make capek a facade`
-- [ ] `feat(rp): add RpCtx, chip setup and resource allocation`
+- [x] `feat(rp): add RpCtx, chip setup and resource allocation`
 - [ ] `feat(rp): add PIO step/dir stepper driver`
 - [ ] `feat(rp): add PIO four-wire stepper driver`
 - [ ] `feat(rp): add PWM servo driver and pulse timer`
@@ -1138,6 +1151,15 @@ back after the next reset.
   one `match` per DMA chunk. This is to be confirmed in M2.
 - How the compile-time resource check is expressed generically, so the macro
   stays platform-neutral, is to be settled in M2 and M4.
+- With `robot!` and `#[capek::main]`, the macro generates the firmware's single
+  `bind_interrupts!`. How the user adds their own handlers to it, such as for
+  a DMA channel used by async SPI, is to be settled in M4.
+- `#[capek::main]` hands the user only the robot. How the peripherals not
+  given to `RpCtx` or the robot reach user code, for example as a second
+  argument to `main`, is to be settled in M4.
+- The `robot!` macro must decide which PIO blocks and DMA channels to give
+  `RpCtx`, from what the drivers declare and the `pio`, `sm` and `dma` fields.
+  This is to be settled in M4.
 - The embassy-boot and embassy-boot-rp releases must pair with embassy-rp
   0.10, and their shared dependencies go in `[workspace.dependencies]`.
   Whether embassy-boot-rp supports the RP2350 is to be confirmed in M6.
