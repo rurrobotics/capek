@@ -154,23 +154,33 @@ impl<D: StepperDriver> Stepper<D> {
     ///
     /// Forward is the motor's forward: when the stepper is inverted, each
     /// word's direction is flipped on the way to the driver.
+    ///
+    /// Words are counted into the position as they are handed to the driver,
+    /// so after a dropped push, [`halt`](Self::halt) corrects the position
+    /// for exactly the words the driver was given but did not emit.
     pub async fn push(&mut self, words: &[StepWord]) {
-        for w in words {
-            self.steps += if w.forward() { 1 } else { -1 };
-        }
         if let Some(last) = words.last() {
             self.last_forward = last.forward();
         }
         if !self.config.invert {
+            self.count(words);
             self.driver.push(words).await;
             return;
         }
         let mut buf = [StepWord::new(true, 0); CHUNK];
         for chunk in words.chunks(CHUNK) {
+            self.count(chunk);
             for (out, w) in buf.iter_mut().zip(chunk) {
                 *out = StepWord::new(!w.forward(), w.delay());
             }
             self.driver.push(&buf[..chunk.len()]).await;
+        }
+    }
+
+    /// Adds `words` to the position, in the motor's sense.
+    fn count(&mut self, words: &[StepWord]) {
+        for w in words {
+            self.steps += if w.forward() { 1 } else { -1 };
         }
     }
 
@@ -268,6 +278,50 @@ mod tests {
         s.driver.undone = 20;
         assert_eq!(s.halt(), 20);
         assert_eq!(s.steps(), 30);
+    }
+
+    /// Takes its first push at once and never finishes the second, counting
+    /// the words of a push it has not finished as not emitted, as the RP
+    /// drivers do.
+    #[derive(Default)]
+    struct StallsOnSecondPush {
+        pushes: u32,
+        undone: u32,
+    }
+
+    impl StepperDriver for StallsOnSecondPush {
+        const TICK_HZ: u32 = 1_000_000;
+        fn set_enabled(&mut self, _on: bool) {}
+        fn free(&mut self) -> usize {
+            0
+        }
+        async fn push(&mut self, words: &[StepWord]) {
+            self.pushes += 1;
+            if self.pushes > 1 {
+                self.undone += words.len() as u32;
+                core::future::pending::<()>().await;
+            }
+        }
+        async fn finish(&mut self) {}
+        fn halt(&mut self) -> u32 {
+            core::mem::take(&mut self.undone)
+        }
+    }
+
+    #[test]
+    fn dropped_inverted_push_keeps_the_position() {
+        let config = StepperConfig {
+            invert: true,
+            ..Default::default()
+        };
+        let mut s = Stepper::new(StallsOnSecondPush::default(), config);
+        let words = [StepWord::new(true, 10); 100];
+        // The first chunk goes out, the second stalls; then the push is dropped.
+        let poll = embassy_futures::poll_once(s.push(&words));
+        assert!(poll.is_pending());
+        assert_eq!(s.halt(), CHUNK as u32);
+        // Only the first chunk was made; the last two never reached the driver.
+        assert_eq!(s.steps(), CHUNK as i32);
     }
 
     #[test]
