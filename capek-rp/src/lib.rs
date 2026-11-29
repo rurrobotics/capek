@@ -24,7 +24,11 @@ pub mod ctx;
 pub use ctx::RpCtx;
 pub mod fourwire;
 mod pio_stepper;
+pub mod pulse;
+pub mod servo;
 pub mod stepdir;
 
 pub use fourwire::PioFourWire;
+pub use pulse::PulseTimer;
+pub use servo::PwmServo;
 pub use stepdir::PioStepDir;

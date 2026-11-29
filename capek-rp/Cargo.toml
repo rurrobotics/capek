@@ -13,6 +13,7 @@ rp2040 = ["embassy-rp/rp2040", "dep:portable-atomic"]
 [dependencies]
 capek-core.workspace = true
 embassy-futures.workspace = true
+embassy-time.workspace = true
 # `unstable-pac` lets PioStepDir read a DMA channel's live transfer count, to
 # report the steps an aborted transfer never delivered.
 embassy-rp = { version = "0.10.0", default-features = false, features = [

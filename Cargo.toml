@@ -17,6 +17,7 @@ capek-proto = { path = "capek-proto" }
 capek-macros = { path = "capek-macros" }
 capek-rp = { path = "capek-rp" }
 embassy-futures = "0.1.2"
+embassy-time = "0.5.1"
 embedded-hal = "1.0.0"
 embedded-hal-async = "1.0.0"
 heapless = { version = "0.9.4", default-features = false }
