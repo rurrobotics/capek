@@ -1,0 +1,26 @@
+[package]
+name = "capek-examples"
+description = "Example firmware for capek on the RP2040 and RP2350."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+# Exactly one chip feature must be enabled. The aliases in .cargo/config.toml
+# pass it, as in `cargo rp2040 stepdir`.
+[features]
+rp2040 = ["capek/rp2040"]
+rp2350 = ["capek/rp2350"]
+
+[dependencies]
+capek = { path = "../capek" }
+cortex-m-rt = "0.7.5"
+embassy-executor = { version = "0.10.0", features = [
+    "platform-cortex-m",
+    "executor-thread",
+] }
+embassy-rp.workspace = true
+embassy-time.workspace = true
+heapless.workspace = true
+panic-halt = "1.0.0"

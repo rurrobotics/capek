@@ -143,7 +143,9 @@ capek-rp/src/         Rp (impl Platform), RpCtx, chip setup, PioStepDir, PioFour
 capek-macros/src/     robot! parser and expansion, #[capek::main]
 capek-proto/src/      Envelope, Response, firmware update messages, framing constants
 capek-contrib/src/    ota: update Receiver over FirmwareUpdater, TCP server
-examples/             ninja (RP2350) and hybrid (RP2040), bootloaders for both chips
+examples/             one crate with rp2040/rp2350 features and a linker script per
+                      chip: stepdir, fourwire; later ninja (RP2350), hybrid (RP2040)
+                      and bootloaders for both chips
 ```
 
 ## Platforms, components and drivers
@@ -1041,7 +1043,7 @@ as work progresses.
 - [x] `feat(rp): add PWM servo driver and pulse timer`
 - [x] `feat(rp): implement Platform for RP`
 - [x] `feat: add component aliases for the selected platform`
-- [ ] `feat(examples): add stepper examples for RP2040 and RP2350`
+- [x] `feat(examples): add stepper examples for RP2040 and RP2350`
 - [ ] `ci: build capek-rp and the examples`
 
 ### M3: Commands and components

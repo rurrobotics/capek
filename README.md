@@ -190,6 +190,11 @@ cargo test -p capek-core -p capek-proto -p capek-macros
 # Type-check the chip crate
 cargo check -p capek --features rp2040 --target thumbv6m-none-eabi
 cargo check -p capek --features rp2350 --target thumbv8m.main-none-eabihf
+
+# Flash an example through a debug probe with probe-rs: stepdir or fourwire
+cd examples
+cargo rp2040 stepdir
+cargo rp2350 stepdir
 ```
 
 ## AI usage

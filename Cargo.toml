@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["capek", "capek-core", "capek-macros", "capek-proto", "capek-rp"]
+members = ["capek", "capek-core", "capek-macros", "capek-proto", "capek-rp", "examples"]
 
 [workspace.package]
 version = "0.1.0"
@@ -17,6 +17,7 @@ capek-proto = { path = "capek-proto" }
 capek-macros = { path = "capek-macros" }
 capek-rp = { path = "capek-rp" }
 embassy-futures = "0.1.2"
+embassy-rp = { version = "0.10.0", default-features = false }
 embassy-time = "0.5.1"
 embedded-hal = "1.0.0"
 embedded-hal-async = "1.0.0"

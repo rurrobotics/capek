@@ -1,0 +1,11 @@
+# Runners for `cargo run`, one per chip, flashing through a debug probe.
+[target.thumbv6m-none-eabi]
+runner = "probe-rs run --chip RP2040"
+
+[target.thumbv8m.main-none-eabihf]
+runner = "probe-rs run --chip RP235XA"
+
+# `cargo rp2040 stepdir` builds and runs `src/bin/stepdir.rs` on an RP2040.
+[alias]
+rp2040 = "run --release --features rp2040 --target thumbv6m-none-eabi --bin"
+rp2350 = "run --release --features rp2350 --target thumbv8m.main-none-eabihf --bin"
