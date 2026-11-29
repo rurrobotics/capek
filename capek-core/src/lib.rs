@@ -4,9 +4,9 @@
 //! host as well as for microcontrollers, so motion math, filters and
 //! components can be unit-tested with `cargo test -p capek-core`.
 //!
-//! Chip backends (the `capek` crate for RP2040/RP2350) implement the
-//! capability traits defined here. Components are generic over those traits,
-//! so they work unchanged on any backend.
+//! Platform crates, such as `capek-rp` for the RP2040 and RP2350, implement
+//! the driver traits defined here. Components are generic over those traits,
+//! so they work unchanged on any platform.
 #![cfg_attr(not(test), no_std)]
 #![warn(missing_docs)]
 
