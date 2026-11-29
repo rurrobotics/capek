@@ -769,7 +769,11 @@ word, `0xFFFF_FFFF`, raises the state machine's PIO interrupt flag at the end
 of a move. Because the direction
 travels with each word, a reversal lands on exactly the right pulse. The
 four-wire driver turns the same words into coil patterns before they reach its
-PIO program.
+PIO program: it tracks the motor's phase, puts the next full-step or
+half-step pattern in the top 4 bits of each word, and the program writes it to
+four consecutive coil pins with `out pins, 4` once the delay has passed. After
+a halt the driver reads the coil pins back to resync its phase. Both drivers
+share the DMA feeding, end-of-move and halt code.
 
 ## The `robot!` macro
 
@@ -1033,7 +1037,7 @@ as work progresses.
 - [x] `chore: add capek-rp crate and make capek a facade`
 - [x] `feat(rp): add RpCtx, chip setup and resource allocation`
 - [x] `feat(rp): add PIO step/dir stepper driver`
-- [ ] `feat(rp): add PIO four-wire stepper driver`
+- [x] `feat(rp): add PIO four-wire stepper driver`
 - [ ] `feat(rp): add PWM servo driver and pulse timer`
 - [ ] `feat(rp): implement Platform for RP`
 - [ ] `feat: add component aliases for the selected platform`

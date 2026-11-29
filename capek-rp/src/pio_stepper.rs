@@ -31,6 +31,9 @@ const FIFO_DEPTH: usize = 8;
 /// Words converted and sent per DMA transfer.
 const CHUNK: usize = 32;
 
+/// `set pins, 0` encoded: opcode `111`, destination `000`, data in bits 0-4.
+const SET_PINS: u16 = 0xE000;
+
 /// The configuration every PIO stepper program shares: `program`, a TX FIFO
 /// joined to 8 words, manual pulls shifting in `shift`, and the clock at
 /// [`TICK_HZ`]. The driver adds its pins.
@@ -103,6 +106,15 @@ impl<'d, P: Instance, const N: usize> Machine<'d, P, N> {
         reset(&mut self.sm, self.low_on_reset.as_ref(), self.start);
         let _ = embassy_futures::poll_once(self.irq.wait());
         queued
+    }
+
+    /// Drives the program's `set` pins to `value` at once.
+    fn set_pins(&mut self, value: u8) {
+        self.sm.set_enable(false);
+        // SAFETY: a `set pins` touches nothing but the pins; the program
+        // carries on where it was when the machine is enabled again.
+        unsafe { self.sm.exec_instr(SET_PINS | u16::from(value & 0x1f)) };
+        self.sm.set_enable(true);
     }
 }
 
@@ -229,6 +241,11 @@ impl<'d> Feeder<'d> {
         }
     }
 
+    /// Words a dropped future cut off since the last `halt`.
+    pub(crate) fn unsent(&self) -> u32 {
+        self.unsent
+    }
+
     /// Room in the FIFO, in words.
     pub(crate) fn free(&mut self) -> usize {
         variants!(on_machine!(&mut self.inner, m => m.free()))
@@ -264,4 +281,16 @@ impl<'d> Feeder<'d> {
         let queued = variants!(on_machine!(&mut self.inner, m => m.halt()));
         queued + core::mem::take(&mut self.unsent)
     }
+
+    /// Drives the program's `set` pins to `value` at once.
+    pub(crate) fn set_pins(&mut self, value: u8) {
+        variants!(on_machine!(&mut self.inner, m => m.set_pins(value)));
+    }
+}
+
+/// The GPIO levels of the pins `base` to `base + count - 1`, read back from
+/// the pads, with `base` in bit 0.
+pub(crate) fn read_pins(base: u8, count: u8) -> u8 {
+    let levels = pac::SIO.gpio_in(0).read();
+    ((levels >> base) & ((1 << count) - 1)) as u8
 }

@@ -96,6 +96,8 @@ pub struct Slot<'a, 'd, P: Instance, const N: usize> {
 pub(crate) struct Programs<'d, P: Instance> {
     /// The step/dir stepper program.
     pub(crate) step_dir: Option<LoadedProgram<'d, P>>,
+    /// The four-wire stepper program.
+    pub(crate) four_wire: Option<LoadedProgram<'d, P>>,
 }
 
 /// One block given to [`RpCtx`], with the state machines not yet handed out.
@@ -124,7 +126,10 @@ impl<'d, P: Instance> Block<'d, P> {
         } = pio;
         Self {
             common,
-            programs: Programs { step_dir: None },
+            programs: Programs {
+                step_dir: None,
+                four_wire: None,
+            },
             sm0: Some((sm0, irq0)),
             sm1: Some((sm1, irq1)),
             sm2: Some((sm2, irq2)),
