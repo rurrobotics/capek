@@ -1039,7 +1039,7 @@ as work progresses.
 - [x] `feat(rp): add PIO step/dir stepper driver`
 - [x] `feat(rp): add PIO four-wire stepper driver`
 - [x] `feat(rp): add PWM servo driver and pulse timer`
-- [ ] `feat(rp): implement Platform for RP`
+- [x] `feat(rp): implement Platform for RP`
 - [ ] `feat: add component aliases for the selected platform`
 - [ ] `feat(examples): add stepper examples for RP2040 and RP2350`
 - [ ] `ci: build capek-rp and the examples`

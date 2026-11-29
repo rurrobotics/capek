@@ -20,15 +20,32 @@ compile_error!("capek-rp: enable exactly one chip feature: `rp2350` or `rp2040`"
 compile_error!("capek-rp: features `rp2350` and `rp2040` are mutually exclusive");
 
 pub mod ctx;
-
-pub use ctx::RpCtx;
 pub mod fourwire;
 mod pio_stepper;
 pub mod pulse;
 pub mod servo;
 pub mod stepdir;
 
+pub use ctx::RpCtx;
 pub use fourwire::PioFourWire;
 pub use pulse::PulseTimer;
 pub use servo::PwmServo;
 pub use stepdir::PioStepDir;
+
+use embassy_rp::gpio::{Input, Output};
+
+/// The RP2040 and RP2350 platform: names this crate's driver for every kind
+/// of component.
+///
+/// It is never built; the `capek` facade reads the driver types from it.
+/// Drivers own their pins for the life of the firmware, hence `'static`.
+pub enum Rp {}
+
+impl capek_core::platform::Platform for Rp {
+    type StepDir = PioStepDir<'static>;
+    type FourWire = PioFourWire<'static>;
+    type Servo = PwmServo<'static>;
+    type PulseTimer = PulseTimer<'static>;
+    type Input = Input<'static>;
+    type Output = Output<'static>;
+}
