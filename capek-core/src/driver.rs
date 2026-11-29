@@ -100,7 +100,7 @@ impl StepWord {
 ///     fn set_enabled(&mut self, on: bool) {
 ///         self.enabled = on;
 ///     }
-///     fn free(&self) -> usize {
+///     fn free(&mut self) -> usize {
 ///         usize::MAX
 ///     }
 ///     async fn push(&mut self, words: &[StepWord]) {
@@ -128,7 +128,7 @@ pub trait StepperDriver {
     fn set_enabled(&mut self, on: bool);
 
     /// How many words the driver can take without waiting.
-    fn free(&self) -> usize;
+    fn free(&mut self) -> usize;
 
     /// Queues `words`, waiting while the queue is full.
     async fn push(&mut self, words: &[StepWord]);

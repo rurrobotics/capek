@@ -177,7 +177,7 @@ pub struct StepWord(u32);   // bit 31 = direction, bits 0..=30 = delay in ticks
 pub trait StepperDriver {
     const TICK_HZ: u32;
     fn set_enabled(&mut self, on: bool);
-    fn free(&self) -> usize;                       // queue room, used by Realtime
+    fn free(&mut self) -> usize;                   // queue room, used by Realtime
     async fn push(&mut self, words: &[StepWord]);
     async fn finish(&mut self);                    // every queued step emitted
     fn halt(&mut self) -> u32;                     // hard stop; returns steps not emitted

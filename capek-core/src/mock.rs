@@ -22,7 +22,7 @@ impl StepperDriver for MockStepper {
         self.enabled = on;
     }
 
-    fn free(&self) -> usize {
+    fn free(&mut self) -> usize {
         usize::MAX
     }
 

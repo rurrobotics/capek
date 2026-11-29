@@ -47,7 +47,7 @@ impl Default for StepperConfig {
 /// # impl StepperDriver for Driver {
 /// #     const TICK_HZ: u32 = 1_000_000;
 /// #     fn set_enabled(&mut self, _on: bool) {}
-/// #     fn free(&self) -> usize { usize::MAX }
+/// #     fn free(&mut self) -> usize { usize::MAX }
 /// #     async fn push(&mut self, _words: &[StepWord]) {}
 /// #     async fn finish(&mut self) {}
 /// #     fn halt(&mut self) -> u32 { 0 }
@@ -101,7 +101,7 @@ impl<D: StepperDriver> Stepper<D> {
     /// # impl StepperDriver for Driver {
     /// #     const TICK_HZ: u32 = 1_000_000;
     /// #     fn set_enabled(&mut self, _on: bool) {}
-    /// #     fn free(&self) -> usize { usize::MAX }
+    /// #     fn free(&mut self) -> usize { usize::MAX }
     /// #     async fn push(&mut self, _words: &[StepWord]) {}
     /// #     async fn finish(&mut self) {}
     /// #     fn halt(&mut self) -> u32 { 0 }
@@ -175,7 +175,7 @@ impl<D: StepperDriver> Stepper<D> {
     }
 
     /// How many words the driver can take without waiting.
-    pub fn free(&self) -> usize {
+    pub fn free(&mut self) -> usize {
         self.driver.free()
     }
 
