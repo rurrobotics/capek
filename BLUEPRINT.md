@@ -760,9 +760,13 @@ replays them without pausing.
 
 ### Hardware side on RP
 
-One PIO program serves every step/dir stepper. It pulls a word, sets the
-direction pin from bit 31, pulses the step pin and waits for the delay. A
-sentinel word raises an interrupt at the end of a move. Because the direction
+One PIO program serves every step/dir stepper and is loaded once per block.
+It pulls a word, sets the direction pin from bit 31 with `out pins, 1`, waits
+for the delay and pulses the step pin high for 3 µs. The PIO runs at one cycle
+per 1 MHz tick, and the driver subtracts the program's fixed 10 cycles per
+step from each delay, so the delay in a word is the whole step period. An end
+word, `0xFFFF_FFFF`, raises the state machine's PIO interrupt flag at the end
+of a move. Because the direction
 travels with each word, a reversal lands on exactly the right pulse. The
 four-wire driver turns the same words into coil patterns before they reach its
 PIO program.
@@ -1028,7 +1032,7 @@ as work progresses.
 
 - [x] `chore: add capek-rp crate and make capek a facade`
 - [x] `feat(rp): add RpCtx, chip setup and resource allocation`
-- [ ] `feat(rp): add PIO step/dir stepper driver`
+- [x] `feat(rp): add PIO step/dir stepper driver`
 - [ ] `feat(rp): add PIO four-wire stepper driver`
 - [ ] `feat(rp): add PWM servo driver and pulse timer`
 - [ ] `feat(rp): implement Platform for RP`
@@ -1145,10 +1149,9 @@ back after the next reset.
   to about 2000 steps per second per axis. This is to be measured in M2.
 - A 1 MHz tick gives a 31-bit delay range of about 35 minutes per step.
 - `Precomputed` needs `max_steps × 4 bytes × axes` of RAM and is opt-in.
-- The embassy-rp 0.10 PIO API must support driving the direction pin from the
-  word, through `out pins` or side-set. This is to be confirmed in M2.
-- Erasing PIO state machine and DMA channel types inside the RP drivers costs
-  one `match` per DMA chunk. This is to be confirmed in M2.
+- Erasing PIO state machine types inside the RP drivers costs one `match` per
+  DMA chunk of 32 words; the DMA channel is already erased by embassy-rp. The
+  cost is to be measured on hardware in M2.
 - How the compile-time resource check is expressed generically, so the macro
   stays platform-neutral, is to be settled in M2 and M4.
 - With `robot!` and `#[capek::main]`, the macro generates the firmware's single

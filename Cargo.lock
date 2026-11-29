@@ -127,6 +127,7 @@ name = "capek-rp"
 version = "0.1.0"
 dependencies = [
  "capek-core",
+ "embassy-futures",
  "embassy-rp",
  "portable-atomic",
 ]

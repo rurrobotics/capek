@@ -43,7 +43,7 @@ use embassy_rp::interrupt::typelevel::Binding;
 #[cfg(feature = "rp2350")]
 use embassy_rp::peripherals::PIO2;
 use embassy_rp::peripherals::{PIO0, PIO1};
-use embassy_rp::pio::{self, Common, Instance, Irq, Pio, StateMachine};
+use embassy_rp::pio::{self, Common, Instance, Irq, LoadedProgram, Pio, StateMachine};
 
 /// Number of DMA channels on the selected chip.
 pub const DMA_CHANNELS: usize = if cfg!(feature = "rp2350") { 16 } else { 12 };
@@ -88,11 +88,20 @@ pub struct Slot<'a, 'd, P: Instance, const N: usize> {
     pub sm: StateMachine<'d, P, N>,
     /// The interrupt flag matching the state machine.
     pub irq: Irq<'d, P, N>,
+    /// Programs already loaded into the block.
+    pub(crate) programs: &'a mut Programs<'d, P>,
+}
+
+/// The capek PIO programs loaded into one block, each at most once.
+pub(crate) struct Programs<'d, P: Instance> {
+    /// The step/dir stepper program.
+    pub(crate) step_dir: Option<LoadedProgram<'d, P>>,
 }
 
 /// One block given to [`RpCtx`], with the state machines not yet handed out.
 struct Block<'d, P: Instance> {
     common: Common<'d, P>,
+    programs: Programs<'d, P>,
     sm0: Option<(StateMachine<'d, P, 0>, Irq<'d, P, 0>)>,
     sm1: Option<(StateMachine<'d, P, 1>, Irq<'d, P, 1>)>,
     sm2: Option<(StateMachine<'d, P, 2>, Irq<'d, P, 2>)>,
@@ -115,6 +124,7 @@ impl<'d, P: Instance> Block<'d, P> {
         } = pio;
         Self {
             common,
+            programs: Programs { step_dir: None },
             sm0: Some((sm0, irq0)),
             sm1: Some((sm1, irq1)),
             sm2: Some((sm2, irq2)),
@@ -143,11 +153,12 @@ impl Default for RpCtx<'_> {
     }
 }
 
-/// Expands to a `match` over every (block, state machine) pair, either taking
-/// the slot or checking that it is free.
-macro_rules! slots {
-    ($ctx:expr, $block:expr, $sm:expr, $op:ident) => {
-        slots!(@$op $ctx, $block, $sm;
+/// Calls `$mac!` with its arguments followed by every state machine, as
+/// `block field number sm variant`: those of both chips, then those only on
+/// the RP2350.
+macro_rules! variants {
+    ($mac:ident!($($args:tt)*)) => {
+        $mac!($($args)*;
             Pio0 pio0 0 sm0 Pio0Sm0, Pio0 pio0 1 sm1 Pio0Sm1,
             Pio0 pio0 2 sm2 Pio0Sm2, Pio0 pio0 3 sm3 Pio0Sm3,
             Pio1 pio1 0 sm0 Pio1Sm0, Pio1 pio1 1 sm1 Pio1Sm1,
@@ -155,6 +166,12 @@ macro_rules! slots {
             Pio2 pio2 0 sm0 Pio2Sm0, Pio2 pio2 1 sm1 Pio2Sm1,
             Pio2 pio2 2 sm2 Pio2Sm2, Pio2 pio2 3 sm3 Pio2Sm3)
     };
+}
+pub(crate) use variants;
+
+/// A `match` over every (block, state machine) pair, either taking the slot
+/// or checking that it is free. Called through [`variants!`].
+macro_rules! slots {
     (@take $ctx:expr, $block:expr, $sm:expr;
         $($b:ident $f:ident $n:literal $s:ident $v:ident),*;
         $($b2:ident $f2:ident $n2:literal $s2:ident $v2:ident),*) => {
@@ -162,13 +179,13 @@ macro_rules! slots {
             $((PioBlock::$b, $n) => {
                 let block = $ctx.$f.as_mut()?;
                 let (sm, irq) = block.$s.take()?;
-                Some(SmSlot::$v(Slot { common: &mut block.common, sm, irq }))
+                Some(SmSlot::$v(Slot { common: &mut block.common, programs: &mut block.programs, sm, irq }))
             })*
             $(#[cfg(feature = "rp2350")]
             (PioBlock::$b2, $n2) => {
                 let block = $ctx.$f2.as_mut()?;
                 let (sm, irq) = block.$s2.take()?;
-                Some(SmSlot::$v2(Slot { common: &mut block.common, sm, irq }))
+                Some(SmSlot::$v2(Slot { common: &mut block.common, programs: &mut block.programs, sm, irq }))
             })*
             _ => None,
         }
@@ -251,12 +268,12 @@ impl<'d> RpCtx<'d> {
     /// Takes state machine `sm` of `block`. `None` when that block was not
     /// given, `sm` is not 0 to 3, or the state machine is already taken.
     pub fn take_sm_at(&mut self, block: PioBlock, sm: u8) -> Option<SmSlot<'_, 'd>> {
-        slots!(self, block, sm, take)
+        variants!(slots!(@take self, block, sm))
     }
 
     /// Whether state machine `sm` of `block` was given and is not yet taken.
     pub fn sm_free(&self, block: PioBlock, sm: u8) -> bool {
-        slots!(self, block, sm, free)
+        variants!(slots!(@free self, block, sm))
     }
 
     /// Takes the lowest-numbered free DMA channel. `None` when every given

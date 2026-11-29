@@ -22,3 +22,6 @@ compile_error!("capek-rp: features `rp2350` and `rp2040` are mutually exclusive"
 pub mod ctx;
 
 pub use ctx::RpCtx;
+pub mod stepdir;
+
+pub use stepdir::PioStepDir;
