@@ -39,32 +39,16 @@
 //! ```
 
 use crate::ctx::{RpCtx, Slot, SmSlot, variants};
+use crate::pio_stepper::{self, END, Feeder, Inner, Machine, from_slot};
 use capek_core::driver::{StepWord, StepperDriver};
+use embassy_rp::Peri;
 use embassy_rp::dma::Channel;
 use embassy_rp::gpio::{self, Level, Output};
-#[cfg(feature = "rp2350")]
-use embassy_rp::peripherals::PIO2;
-use embassy_rp::peripherals::{PIO0, PIO1};
 use embassy_rp::pio::program::pio_asm;
-use embassy_rp::pio::{
-    Config, Direction, FifoJoin, Instance, Irq, Pin, PioPin, ShiftConfig, ShiftDirection,
-    StateMachine,
-};
-use embassy_rp::pio_programs::clock_divider::calculate_pio_clock_divider;
-use embassy_rp::{Peri, pac};
-
-/// The word that ends a move. No step word can equal it, because every
-/// delay is reduced by [`OVERHEAD`] before it reaches the PIO.
-const END: u32 = u32::MAX;
+use embassy_rp::pio::{Direction, Instance, PioPin, ShiftDirection};
 
 /// PIO cycles each step takes besides its delay loop.
 const OVERHEAD: u32 = 10;
-
-/// Depth of the TX FIFO, joined from both FIFOs.
-const FIFO_DEPTH: usize = 8;
-
-/// Words converted and sent per DMA transfer.
-const CHUNK: usize = 32;
 
 /// The word the PIO program expects for `word`: the same direction, and the
 /// delay less the cycles the program spends outside its delay loop.
@@ -76,231 +60,66 @@ const fn pio_word(word: StepWord) -> u32 {
 const _: () = assert!(pio_word(StepWord::new(true, StepWord::MAX_DELAY)) != END);
 const _: () = assert!(pio_word(StepWord::new(false, OVERHEAD - 1)) == 0);
 
-/// One state machine running the step/dir program.
-struct Machine<'d, P: Instance, const N: usize> {
-    sm: StateMachine<'d, P, N>,
-    irq: Irq<'d, P, N>,
-    step: Pin<'d, P>,
-    _dir: Pin<'d, P>,
-    /// Address of the program's first instruction.
-    start: u8,
-}
+/// Sets up a state machine for the step/dir program, loading it into the
+/// block if it is not there yet.
+fn machine<'d, P: Instance, const N: usize>(
+    slot: Slot<'_, 'd, P, N>,
+    step: Peri<'d, impl PioPin + 'd>,
+    dir: Peri<'d, impl PioPin + 'd>,
+) -> Machine<'d, P, N> {
+    let Slot {
+        common,
+        programs,
+        mut sm,
+        irq,
+    } = slot;
+    // Each cycle of the delay loop is one tick; see the module docs for the
+    // cycle count of a whole step.
+    let program = programs.step_dir.get_or_insert_with(|| {
+        let prg = pio_asm!(
+            ".wrap_target",
+            "start:",
+            "    pull block",
+            "    mov x, ~osr",
+            "    jmp !x end",
+            "    out pins, 1",
+            "    out y, 31",
+            "delay:",
+            "    jmp y-- delay",
+            "    set pins, 1 [2]",
+            "    set pins, 0",
+            ".wrap",
+            "end:",
+            "    irq 0 rel",
+            "    jmp start",
+        );
+        common.load_program(&prg.program)
+    });
+    let step = common.make_pio_pin(step);
+    let dir = common.make_pio_pin(dir);
+    sm.set_pin_dirs(Direction::Out, &[&step, &dir]);
+    sm.set_pins(Level::Low, &[&step, &dir]);
 
-impl<'d, P: Instance, const N: usize> Machine<'d, P, N> {
-    fn new(
-        slot: Slot<'_, 'd, P, N>,
-        step: Peri<'d, impl PioPin + 'd>,
-        dir: Peri<'d, impl PioPin + 'd>,
-    ) -> Self {
-        let Slot {
-            common,
-            programs,
-            mut sm,
-            irq,
-        } = slot;
-        // Each cycle of the delay loop is one tick; see the module docs for
-        // the cycle count of a whole step.
-        let program = programs.step_dir.get_or_insert_with(|| {
-            let prg = pio_asm!(
-                ".wrap_target",
-                "start:",
-                "    pull block",
-                "    mov x, ~osr",
-                "    jmp !x end",
-                "    out pins, 1",
-                "    out y, 31",
-                "delay:",
-                "    jmp y-- delay",
-                "    set pins, 1 [2]",
-                "    set pins, 0",
-                ".wrap",
-                "end:",
-                "    irq 0 rel",
-                "    jmp start",
-            );
-            common.load_program(&prg.program)
-        });
-        let step = common.make_pio_pin(step);
-        let dir = common.make_pio_pin(dir);
-        sm.set_pin_dirs(Direction::Out, &[&step, &dir]);
-        sm.set_pins(Level::Low, &[&step, &dir]);
-
-        let mut cfg = Config::default();
-        cfg.use_program(program, &[]);
-        cfg.set_out_pins(&[&dir]);
-        cfg.set_set_pins(&[&step]);
-        cfg.shift_out = ShiftConfig {
-            threshold: 32,
-            direction: ShiftDirection::Left,
-            auto_fill: false,
-        };
-        cfg.fifo_join = FifoJoin::TxOnly;
-        cfg.clock_divider = calculate_pio_clock_divider(PioStepDir::TICK_HZ);
-        sm.set_config(&cfg);
-        sm.set_enable(true);
-
-        Self {
-            sm,
-            irq,
-            step,
-            _dir: dir,
-            start: program.origin,
-        }
-    }
-
-    fn free(&mut self) -> usize {
-        FIFO_DEPTH - usize::from(self.sm.tx().level())
-    }
-
-    /// Sends `words` to the FIFO by DMA, and takes the words it delivered off
-    /// `unsent`, also when the future is dropped partway.
-    async fn push(&mut self, dma: &mut Channel<'d>, words: &[u32], unsent: &mut u32) {
-        // Declared before the transfer, so on a drop it runs after the
-        // transfer's own drop has aborted the DMA.
-        let _count = Delivered {
-            regs: dma.regs(),
-            len: words.len() as u32,
-            unsent,
-        };
-        self.sm.tx().dma_push(dma, words, false).await;
-    }
-
-    /// Waits for the end word. A drop halts and adds the steps it threw away
-    /// to `unsent`.
-    async fn finish(&mut self, unsent: &mut u32) {
-        // Clear a flag left by an end word whose `finish` was dropped.
-        let _ = embassy_futures::poll_once(self.irq.wait());
-        self.sm.tx().wait_push(END).await;
-        // Dropping the wait halts, so no end word is left queued.
-        let guard = HaltOnDrop {
-            sm: &mut self.sm,
-            step: &self.step,
-            start: self.start,
-            unsent,
-        };
-        self.irq.wait().await;
-        core::mem::forget(guard);
-    }
-
-    fn halt(&mut self) -> u32 {
-        // shortcut: does not count the word the PIO is in the middle of;
-        // count it if a component ever needs an exact position after a halt.
-        let queued = u32::from(self.sm.tx().level());
-        reset(&mut self.sm, &self.step, self.start);
-        let _ = embassy_futures::poll_once(self.irq.wait());
-        queued
-    }
-}
-
-/// Stops the state machine, empties its FIFO, pulls the step pin low and
-/// restarts the program, ready for new words.
-fn reset<'d, P: Instance, const N: usize>(
-    sm: &mut StateMachine<'d, P, N>,
-    step: &Pin<'d, P>,
-    start: u8,
-) {
-    sm.set_enable(false);
-    sm.clear_fifos();
-    sm.restart();
-    // SAFETY: `start` is the first instruction of the loaded program.
-    unsafe { sm.exec_jmp(start) };
-    sm.set_pins(Level::Low, &[step]);
+    let mut cfg = pio_stepper::config(program, ShiftDirection::Left);
+    cfg.set_out_pins(&[&dir]);
+    cfg.set_set_pins(&[&step]);
+    sm.set_config(&cfg);
     sm.set_enable(true);
-}
 
-/// Resets the state machine when dropped, adding the steps still queued to
-/// `unsent`.
-struct HaltOnDrop<'a, 'd, P: Instance, const N: usize> {
-    sm: &'a mut StateMachine<'d, P, N>,
-    step: &'a Pin<'d, P>,
-    start: u8,
-    unsent: &'a mut u32,
-}
-
-impl<P: Instance, const N: usize> Drop for HaltOnDrop<'_, '_, P, N> {
-    fn drop(&mut self) {
-        // The end word is last in the FIFO while it is there, and is no step.
-        let level = u32::from(self.sm.tx().level());
-        *self.unsent += level.saturating_sub(1);
-        reset(self.sm, self.step, self.start);
+    Machine {
+        sm,
+        irq,
+        start: program.origin,
+        low_on_reset: Some(step),
     }
-}
-
-/// Takes the words a DMA transfer delivered off `unsent` when dropped, which
-/// is after the transfer completed or was aborted.
-struct Delivered<'a> {
-    regs: pac::dma::Channel,
-    len: u32,
-    unsent: &'a mut u32,
-}
-
-impl Drop for Delivered<'_> {
-    fn drop(&mut self) {
-        // The live transfer counter: words left, 0 once the transfer is done.
-        #[cfg(feature = "rp2040")]
-        let left = self.regs.trans_count().read();
-        #[cfg(feature = "rp2350")]
-        let left = self.regs.trans_count().read().count();
-        *self.unsent -= self.len - left;
-    }
-}
-
-/// A [`Machine`] on whichever block and state machine number it was given.
-enum Inner<'d> {
-    Pio0Sm0(Machine<'d, PIO0, 0>),
-    Pio0Sm1(Machine<'d, PIO0, 1>),
-    Pio0Sm2(Machine<'d, PIO0, 2>),
-    Pio0Sm3(Machine<'d, PIO0, 3>),
-    Pio1Sm0(Machine<'d, PIO1, 0>),
-    Pio1Sm1(Machine<'d, PIO1, 1>),
-    Pio1Sm2(Machine<'d, PIO1, 2>),
-    Pio1Sm3(Machine<'d, PIO1, 3>),
-    #[cfg(feature = "rp2350")]
-    Pio2Sm0(Machine<'d, PIO2, 0>),
-    #[cfg(feature = "rp2350")]
-    Pio2Sm1(Machine<'d, PIO2, 1>),
-    #[cfg(feature = "rp2350")]
-    Pio2Sm2(Machine<'d, PIO2, 2>),
-    #[cfg(feature = "rp2350")]
-    Pio2Sm3(Machine<'d, PIO2, 3>),
-}
-
-/// Evaluates `$body` with the [`Machine`] inside an [`Inner`] bound to `$m`.
-/// One `match`, so one jump per call.
-macro_rules! on_machine {
-    ($inner:expr, $m:ident => $body:expr;
-        $($_b:ident $_f:ident $_n:literal $_s:ident $v:ident),*;
-        $($_b2:ident $_f2:ident $_n2:literal $_s2:ident $v2:ident),*) => {
-        match $inner {
-            $(Inner::$v($m) => $body,)*
-            $(#[cfg(feature = "rp2350")] Inner::$v2($m) => $body,)*
-        }
-    };
-}
-
-/// Builds the [`Inner`] variant matching an [`SmSlot`] variant from `$body`,
-/// with the [`Slot`] bound to `$s`.
-macro_rules! from_slot {
-    ($slot:expr, $s:ident => $body:expr;
-        $($_b:ident $_f:ident $_n:literal $_s:ident $v:ident),*;
-        $($_b2:ident $_f2:ident $_n2:literal $_s2:ident $v2:ident),*) => {
-        match $slot {
-            $(SmSlot::$v($s) => Inner::$v($body),)*
-            $(#[cfg(feature = "rp2350")] SmSlot::$v2($s) => Inner::$v2($body),)*
-        }
-    };
 }
 
 /// Step/dir stepper driver on one PIO state machine and one DMA channel.
 ///
 /// See the [module documentation](self) for how it works and an example.
 pub struct PioStepDir<'d> {
-    inner: Inner<'d>,
-    dma: Channel<'d>,
+    feeder: Feeder<'d>,
     en: Option<Output<'d>>,
-    /// Words given to `push` or queued that the PIO will never emit, because
-    /// a dropped future cut them off. Reported by the next `halt`.
-    unsent: u32,
 }
 
 impl<'d> PioStepDir<'d> {
@@ -327,12 +146,10 @@ impl<'d> PioStepDir<'d> {
         step: Peri<'d, impl PioPin + 'd>,
         dir: Peri<'d, impl PioPin + 'd>,
     ) -> Self {
-        let inner = variants!(from_slot!(sm, slot => Machine::new(slot, step, dir)));
+        let inner: Inner<'d> = variants!(from_slot!(sm, slot => machine(slot, step, dir)));
         Self {
-            inner,
-            dma,
+            feeder: Feeder::new(inner, dma),
             en: None,
-            unsent: 0,
         }
     }
 
@@ -348,7 +165,7 @@ impl<'d> PioStepDir<'d> {
 }
 
 impl StepperDriver for PioStepDir<'_> {
-    const TICK_HZ: u32 = 1_000_000;
+    const TICK_HZ: u32 = pio_stepper::TICK_HZ;
 
     fn set_enabled(&mut self, on: bool) {
         if let Some(en) = &mut self.en {
@@ -357,7 +174,7 @@ impl StepperDriver for PioStepDir<'_> {
     }
 
     fn free(&mut self) -> usize {
-        variants!(on_machine!(&mut self.inner, m => m.free()))
+        self.feeder.free()
     }
 
     /// Queues `words`, returning once the last one is in the FIFO.
@@ -366,28 +183,17 @@ impl StepperDriver for PioStepDir<'_> {
     /// it, up to 8, still run. Call [`halt`](StepperDriver::halt) to stop at
     /// once; it also counts the words that never reached the FIFO.
     async fn push(&mut self, words: &[StepWord]) {
-        self.unsent += words.len() as u32;
-        let mut buf = [0u32; CHUNK];
-        for chunk in words.chunks(CHUNK) {
-            for (b, w) in buf.iter_mut().zip(chunk) {
-                *b = pio_word(*w);
-            }
-            let buf = &buf[..chunk.len()];
-            variants!(
-                on_machine!(&mut self.inner, m => m.push(&mut self.dma, buf, &mut self.unsent).await)
-            );
-        }
+        self.feeder.push(words, pio_word).await;
     }
 
     /// Waits until every queued step has been emitted. Dropping the future
     /// halts the motor, and the next [`halt`](StepperDriver::halt) counts
     /// the steps it threw away.
     async fn finish(&mut self) {
-        variants!(on_machine!(&mut self.inner, m => m.finish(&mut self.unsent).await));
+        self.feeder.finish().await;
     }
 
     fn halt(&mut self) -> u32 {
-        let queued = variants!(on_machine!(&mut self.inner, m => m.halt()));
-        queued + core::mem::take(&mut self.unsent)
+        self.feeder.halt()
     }
 }
