@@ -61,7 +61,11 @@ flowchart TB
     end
 
     subgraph macros["capek-macros"]
-        gen["robot! and capek::main<br/>generate setup, tasks and topics"]
+        gen["robot!, capek::main and capek::block<br/>generate types, tasks, topics and init"]
+    end
+
+    subgraph rpmacros["capek-rp-macros"]
+        setup["setup macro<br/>allocates PIO and DMA, binds interrupts"]
     end
 
     subgraph facade["capek"]
@@ -92,6 +96,7 @@ flowchart TB
 
     robot --> gen
     gen -->|expands to code using| alias
+    gen -->|hands drivers to| setup
     strategy --> alias
     alias -->|re-exports| comps
     alias -->|selects| rpimpl
@@ -112,8 +117,7 @@ flowchart TB
     proto -.- host
 
     classDef planned stroke-dasharray: 5 5
-    class gen,later,proto,host,contrib planned
-    style macros stroke-dasharray: 5 5
+    class later,proto,host,contrib planned
 ```
 
 ### Components and drivers
@@ -237,7 +241,7 @@ flowchart TB
     pio --> pins
 ```
 
-### The `robot!` block (planned)
+### The `robot!` block
 
 ```rust
 capek::robot! {
@@ -249,30 +253,27 @@ capek::robot! {
 
     components {
         drivetrain: Drivetrain {
-            commands: drive,
+            commands: drive,                   // commanded: runs as its own task
             left: Stepper {
                 steps_per_rev: 400,
-                driver: StepDir { step: PIN_6, dir: PIN_5 },
+                driver: StepDir { step: PIN_6, dir: PIN_5, en: PIN_10 },
             },
             right: Stepper {
                 steps_per_rev: 400,
                 invert: true,
-                driver: StepDir { step: PIN_27, dir: PIN_28 },
+                driver: StepDir { step: PIN_27, dir: PIN_28, en: PIN_12 },
             },
             geometry: Differential::new(56.mm(), 159.mm()),
             profile: SCurve { max_speed: 400.mm_per_s(), accel: 1200.mm_per_s2(), jerk: 8000.mm_per_s3() },
         },
-        gripper: Gripper {                    // no commands: a direct field of the robot
-            servo: Servo { driver: PwmServo { pin: PIN_15 } },
-            open: 50.deg(),
-            close: 153.deg(),
-        },
+        starter: Button { pin: PIN_16, debounce: Duration::from_millis(20) },   // owned: a field
     }
 
     sensors {
         proximity: Proximity {
             sensor: Hcsr04 { trig: PIN_21, echo: PIN_19 },
             filter: Ema = Ema::new(0.2),
+            period: Duration::from_millis(60),
             on: {
                 Below(60.mm()) => drive.send(DriveCommand::Stop),
                 Above(80.mm()) => drive.send(DriveCommand::Start),
@@ -280,13 +281,29 @@ capek::robot! {
         },
     }
 }
+
+#[capek::main]
+async fn main(mut robot: Ninja) {
+    robot.starter.wait_press().await.unwrap();
+    robot.drive.forward(500.mm()).await;
+    robot.drive.turn(90.deg()).await;
+}
 ```
 
 Uppercase identifiers such as `PIN_6` are peripherals. Nested `Type { .. }`
-blocks are parts: child components, or drivers under `driver:`. Everything else is an ordinary Rust expression.
-Platform resources such as PIO state machines are allocated automatically.
-Everything the macro generates is public API, so you can also write the setup
-by hand.
+blocks are parts: child components, or drivers under `driver:`. A generic
+field written as an expression names its type, as `filter: Ema = ..`.
+Everything else is an ordinary Rust expression. Platform resources such as
+PIO state machines are allocated at compile time, and only the interrupts in
+use are bound. Everything the macro generates is public API, so you can also
+write the setup by hand: [`examples/src/bin/expansion.rs`](examples/src/bin/expansion.rs)
+shows it written out.
+
+A component or sensor of your own works the same way: put
+`#[capek::block(at = crate::path)]` on an impl holding its block function,
+and use it in `robot!` by name, as [`examples/src/bin/own.rs`](examples/src/bin/own.rs)
+does. `robot!` knows neither capek's components nor the platform, so nothing
+in capek changes for it.
 
 ## Roadmap
 
@@ -294,7 +311,7 @@ by hand.
 - [x] **M1** `capek-core`: units, filters, PID, profiles, waypoint routes, step generation, platform contract, base components, triggers
 - [x] **M2** RP platform crate: step/dir and four-wire steppers, servos, GPIO
 - [x] **M3** Command mutexes, step strategies and components
-- [ ] **M4** `robot!` and `#[capek::main]`
+- [x] **M4** `robot!`, `#[capek::main]` and blocks of your own
 - [ ] **M5** Link: transport trait, USB serial, `capek-proto`
 - [ ] **M6** Wi-Fi and OTA updates: `capek-contrib`, embassy-boot
 - [ ] **M7** Port ninja to capek
@@ -303,13 +320,14 @@ by hand.
 
 ```sh
 # Host tests for the hardware-independent crates
-cargo test -p capek-core -p capek-proto -p capek-macros
+cargo test -p capek-core -p capek-proto -p capek-macros -p capek-rp-macros
 
 # Type-check the chip crate
 cargo check -p capek --features rp2040 --target thumbv6m-none-eabi
 cargo check -p capek --features rp2350 --target thumbv8m.main-none-eabihf
 
-# Flash an example through a debug probe with probe-rs: stepdir or fourwire
+# Flash an example through a debug probe with probe-rs: stepdir, fourwire,
+# robot, own or expansion
 cd examples
 cargo rp2040 stepdir
 cargo rp2350 stepdir

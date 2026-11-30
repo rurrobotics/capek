@@ -560,9 +560,10 @@ wheels. Other components get their own enums, for example
 
 ## Sensors and triggers
 
-A sensor task reads its hardware periodically, filters the reading, publishes
-it to a `Watch`, and checks its triggers. Publishing comes with the topics in
-M4; until then the proximity sensor only checks its triggers.
+A sensor task reads its hardware periodically, filters the reading and checks
+its triggers. Publishing the reading to a `Watch`, so the strategy can read
+it through the robot, is still open; until then a sensor only checks its
+triggers.
 
 ```rust
 pub enum Trigger<Q> { Below(Q), Above(Q), Changed, Error, Every }
@@ -1393,7 +1394,7 @@ as work progresses.
 - [x] `feat(core): add Buffered step strategy`
 - [x] `feat(core): add Precomputed preset of Buffered`
 
-### M4: Macros
+### M4: Macros (done)
 
 - [x] `docs(examples): add hand-written expansion of a robot! block`
 - [x] `feat(core): add Ctx traits`
@@ -1507,8 +1508,9 @@ back after the next reset.
 - A 1 MHz tick gives a 31-bit delay range of about 35 minutes per step.
 - `Precomputed` needs `max_steps × 4 bytes × axes` of RAM and is opt-in.
 - A commanded drivetrain's pose stays inside its task. How the strategy reads
-  it, for example from a `Watch` the drivetrain publishes to, is to be settled
-  with the topics in M4.
+  it, for example from a `Watch` the drivetrain publishes to, is still open,
+  together with sensors publishing their readings; `Sensor::Value` already
+  names a reading's type for that.
 - A possible way for `Buffered` and `Precomputed` to change the motion is to
   edit words in place instead of taking them back. A DMA channel reads each
   word from RAM only when the PIO FIFO has room, so a word overwritten before
@@ -1538,7 +1540,7 @@ back after the next reset.
 - The blocks in this document write durations as `20.ms()` and `320.us()`,
   but `UnitExt` has no such methods; the expansion writes
   `Duration::from_millis(20)`. Whether `UnitExt` gains `ms` and `us`
-  returning `core::time::Duration` is to be settled in M4.
+  returning `core::time::Duration` is still open.
 - The embassy-boot and embassy-boot-rp releases must pair with embassy-rp
   0.10, and their shared dependencies go in `[workspace.dependencies]`.
   Whether embassy-boot-rp supports the RP2350 is to be confirmed in M6.
