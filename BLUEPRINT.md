@@ -1109,8 +1109,6 @@ as work progresses.
 - [x] `feat(core): feed steppers slice by slice`
 - [x] `feat(core): add owned drivetrain`
 - [x] `feat(core): make the drivetrain commandable`
-- [ ] `feat(core): add gripper component`
-- [ ] `feat(core): add linear axis component`
 - [ ] `feat(core): add proximity sensor`
 - [ ] `feat(core): add starter sensor`
 - [ ] `feat(core): report undelivered step words without halting`
@@ -1157,6 +1155,12 @@ as work progresses.
 ### Later
 
 - A second platform crate, to prove that switching is seamless.
+- The `Gripper` component, a servo with open and close angles. Like ninja's,
+  `open` and `close` should return once the servo has moved and then stop its
+  pulses, which needs a way for core to wait on board time.
+- The `LinearAxis` component, a stepper axis with a home switch, like ninja's
+  extension: `home`, `extend`, `retract` and `move_to` a position along the
+  axis.
 - `PioServo`, a PIO servo driver for pins whose PWM slice is already taken or
   needs a different period.
 - Following routes in reverse.
