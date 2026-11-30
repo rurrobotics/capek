@@ -649,6 +649,20 @@ impl Plan for FastTrapezoidPlan {
     }
 }
 
+#[capek_macros::block(at = crate::motion::profile, crate = crate)]
+impl Trapezoid {
+    fn block(max_speed: Speed, accel: Acceleration) -> Self {
+        Self { max_speed, accel }
+    }
+}
+
+#[capek_macros::block(at = crate::motion::profile, crate = crate)]
+impl FastTrapezoid {
+    fn block(max_speed: Speed, accel: Acceleration) -> Self {
+        Self::new(max_speed, accel)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

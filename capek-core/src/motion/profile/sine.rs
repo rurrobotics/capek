@@ -262,6 +262,13 @@ impl Plan for SinePlan {
     }
 }
 
+#[capek_macros::block(at = crate::motion::profile, crate = crate)]
+impl Sine {
+    fn block(max_speed: Speed, accel: Acceleration) -> Self {
+        Self { max_speed, accel }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

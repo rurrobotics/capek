@@ -1,5 +1,6 @@
 //! Drivers for host tests that record what they are asked to do.
 
+use crate::ctx::{Ctx, InputCtx, OutputCtx, Pull, PulseCtx};
 use crate::driver::{PulseTimer, ServoDriver, StepWord, StepperDriver};
 use core::convert::Infallible;
 use core::time::Duration;
@@ -149,5 +150,41 @@ impl PulseTimer for MockPulseTimer {
     async fn measure(&mut self, trigger: Duration, timeout: Duration) -> Option<Duration> {
         self.asked = Some((trigger, timeout));
         self.echo
+    }
+}
+
+/// A context whose pins are numbers: inputs read their pull resistor's
+/// level, outputs start low, and pulse timers hear no echo.
+#[derive(Debug, Default)]
+pub struct MockCtx;
+
+impl Ctx for MockCtx {
+    type Delay = NoDelay;
+    fn delay(&mut self) -> NoDelay {
+        NoDelay
+    }
+}
+
+impl InputCtx<u8> for MockCtx {
+    type Input = MockPin;
+    fn input(&mut self, _pin: u8, pull: Pull) -> MockPin {
+        MockPin {
+            level: pull == Pull::Up,
+            waited: Vec::new(),
+        }
+    }
+}
+
+impl OutputCtx<u8> for MockCtx {
+    type Output = MockPin;
+    fn output(&mut self, _pin: u8) -> MockPin {
+        MockPin::low()
+    }
+}
+
+impl PulseCtx<u8, u8> for MockCtx {
+    type PulseTimer = MockPulseTimer;
+    fn pulse_timer(&mut self, _trig: u8, _echo: u8) -> MockPulseTimer {
+        MockPulseTimer::new(None)
     }
 }

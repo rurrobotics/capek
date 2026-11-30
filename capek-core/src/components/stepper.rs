@@ -234,6 +234,25 @@ impl<D: StepperDriver> Stepper<D> {
     }
 }
 
+#[capek_macros::block(at = crate::components, crate = crate)]
+impl<D: StepperDriver> Stepper<D> {
+    fn block(
+        driver: D,
+        #[default(StepperConfig::default().steps_per_rev)] steps_per_rev: u32,
+        #[default(StepperConfig::default().microsteps)] microsteps: u32,
+        #[default(StepperConfig::default().invert)] invert: bool,
+    ) -> Self {
+        Self::new(
+            driver,
+            StepperConfig {
+                steps_per_rev,
+                microsteps,
+                invert,
+            },
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

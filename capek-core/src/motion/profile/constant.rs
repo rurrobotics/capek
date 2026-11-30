@@ -159,6 +159,13 @@ impl Plan for ConstantPlan {
     }
 }
 
+#[capek_macros::block(at = crate::motion::profile, crate = crate)]
+impl Constant {
+    fn block(speed: Speed) -> Self {
+        Self { speed }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -67,6 +67,14 @@ pub use scurve::{SCurve, SCurvePlan};
 pub use sine::{Sine, SinePlan};
 pub use trapezoid::{FastTrapezoid, FastTrapezoidPlan, Trapezoid, TrapezoidPlan};
 
+// The block modules `robot!` reaches through each profile's lookup macro.
+#[doc(hidden)]
+pub use {
+    constant::__capek_Constant, power::__capek_FastPower, power::__capek_Power,
+    scurve::__capek_SCurve, sine::__capek_Sine, trapezoid::__capek_FastTrapezoid,
+    trapezoid::__capek_Trapezoid,
+};
+
 use crate::units::{Acceleration, Length, Speed};
 use core::time::Duration;
 

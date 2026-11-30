@@ -562,6 +562,17 @@ impl Plan for SCurvePlan {
     }
 }
 
+#[capek_macros::block(at = crate::motion::profile, crate = crate)]
+impl SCurve {
+    fn block(max_speed: Speed, accel: Acceleration, jerk: Jerk) -> Self {
+        Self {
+            max_speed,
+            accel,
+            jerk,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

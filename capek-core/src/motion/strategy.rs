@@ -507,6 +507,23 @@ fn generate<const N: usize>(stepgen: &mut StepGen<N>, slice: Slice<N>) -> Genera
     }
 }
 
+#[capek_macros::block(at = crate::motion::strategy, crate = crate)]
+impl Realtime {
+    fn block() -> Self {
+        Realtime
+    }
+}
+
+#[capek_macros::block(at = crate::motion::strategy, crate = crate)]
+impl Buffered {
+    fn block(horizon: Duration, #[default(Duration::ZERO)] checkpoint: Duration) -> Self {
+        Buffered {
+            horizon,
+            checkpoint,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

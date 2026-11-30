@@ -479,6 +479,19 @@ impl<D: StepperDriver, P: Profile, S: StepStrategy<2>> Drop for HaltOnDrop<'_, D
     }
 }
 
+#[capek_macros::block(at = crate::components, crate = crate)]
+impl<D: StepperDriver, P: Profile> Drivetrain<D, P> {
+    fn block<S: StepStrategy<2>>(
+        left: Stepper<D>,
+        right: Stepper<D>,
+        geometry: Differential,
+        profile: P,
+        #[default(Realtime)] strategy: S,
+    ) -> Drivetrain<D, P, S> {
+        Drivetrain::new(left, right, geometry, profile).with_strategy(strategy)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

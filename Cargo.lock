@@ -107,6 +107,7 @@ dependencies = [
 name = "capek-core"
 version = "0.1.0"
 dependencies = [
+ "capek-macros",
  "critical-section",
  "embassy-futures",
  "embassy-sync",

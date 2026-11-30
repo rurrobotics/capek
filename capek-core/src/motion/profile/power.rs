@@ -1101,6 +1101,24 @@ impl Plan for FastPowerPlan {
     }
 }
 
+#[capek_macros::block(at = crate::motion::profile, crate = crate)]
+impl Power {
+    fn block(max_speed: Speed, accel: Acceleration, p: f32) -> Self {
+        Self {
+            max_speed,
+            accel,
+            p,
+        }
+    }
+}
+
+#[capek_macros::block(at = crate::motion::profile, crate = crate)]
+impl FastPower {
+    fn block(max_speed: Speed, accel: Acceleration, p: f32) -> Self {
+        Self::new(max_speed, accel, p)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

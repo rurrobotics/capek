@@ -45,7 +45,8 @@
 
 use super::DistanceSensor;
 use crate::block::Sensor;
-use crate::filter::Filter;
+use crate::ctx::Ctx;
+use crate::filter::{Filter, NoFilter};
 use crate::service::Service;
 use crate::trigger::{Trigger, Watcher};
 use crate::units::Length;
@@ -109,6 +110,18 @@ where
             }
             self.delay.delay_us(period).await;
         }
+    }
+}
+
+#[capek_macros::block(at = crate::components, crate = crate)]
+impl<S: DistanceSensor, F: Filter, T: DelayNs> Proximity<S, F, T> {
+    fn block<C: Ctx<Delay = T>>(
+        ctx: &mut C,
+        sensor: S,
+        #[default(NoFilter)] filter: F,
+        period: Duration,
+    ) -> Self {
+        Self::new(sensor, filter, period, ctx.delay())
     }
 }
 

@@ -1,5 +1,6 @@
 //! Buttons and plain outputs on digital pins.
 
+use crate::ctx::{InputCtx, OutputCtx, Pull};
 use core::time::Duration;
 use embedded_hal::digital::{InputPin, OutputPin};
 use embedded_hal_async::delay::DelayNs;
@@ -200,6 +201,38 @@ impl<O: OutputPin> Output<O> {
     /// Whether the output is on.
     pub fn is_on(&self) -> bool {
         self.on
+    }
+}
+
+#[capek_macros::block(at = crate::components, crate = crate)]
+impl<I: InputPin + Wait, T: DelayNs> Button<I, T> {
+    fn block<P, C: InputCtx<P, Input = I, Delay = T>>(
+        ctx: &mut C,
+        pin: P,
+        #[default(Pull::Up)] pull: Pull,
+        #[default(ButtonConfig::default().active_low)] active_low: bool,
+        debounce: Option<Duration>,
+    ) -> Self {
+        let delay = ctx.delay();
+        Self::new(
+            ctx.input(pin, pull),
+            delay,
+            ButtonConfig {
+                active_low,
+                debounce,
+            },
+        )
+    }
+}
+
+#[capek_macros::block(at = crate::components, crate = crate)]
+impl<O: OutputPin> Output<O> {
+    fn block<P, C: OutputCtx<P, Output = O>>(
+        ctx: &mut C,
+        pin: P,
+        #[default(OutputConfig::default().active_low)] active_low: bool,
+    ) -> Self {
+        Self::new(ctx.output(pin), OutputConfig { active_low })
     }
 }
 

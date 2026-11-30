@@ -1380,7 +1380,7 @@ as work progresses.
 - [x] `feat(rp): implement the Ctx traits for RpCtx`
 - [x] `feat(core): add Resolve, Commanded and Sensor traits`
 - [x] `feat(macros): add #[capek::block]`
-- [ ] `feat(core): make components, profiles and strategies blocks`
+- [x] `feat(core): make components, profiles and strategies blocks`
 - [ ] `feat(rp): make the stepper drivers blocks`
 - [ ] `feat(rp): add the setup macro in capek-rp-macros`
 - [ ] `docs(examples): build the expansion with blocks and the setup macro`

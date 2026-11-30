@@ -1,6 +1,7 @@
 //! The HC-SR04 ultrasonic range finder.
 
 use super::DistanceSensor;
+use crate::ctx::PulseCtx;
 use crate::driver::PulseTimer;
 use crate::units::{Length, Speed};
 use core::time::Duration;
@@ -96,6 +97,32 @@ impl<D: PulseTimer> DistanceSensor for Hcsr04<D> {
             .measure(self.config.trigger, self.config.timeout)
             .await?;
         Some(self.distance_for(echo))
+    }
+}
+
+#[capek_macros::block(at = crate::components, crate = crate)]
+impl<D: PulseTimer> Hcsr04<D> {
+    #[allow(clippy::too_many_arguments)]
+    fn block<Tr, E, C: PulseCtx<Tr, E, PulseTimer = D>>(
+        ctx: &mut C,
+        trig: Tr,
+        echo: E,
+        #[default(Hcsr04Config::default().speed_of_sound)] speed_of_sound: Speed,
+        #[default(Hcsr04Config::default().min)] min: Length,
+        #[default(Hcsr04Config::default().max)] max: Length,
+        #[default(Hcsr04Config::default().trigger)] trigger: Duration,
+        #[default(Hcsr04Config::default().timeout)] timeout: Duration,
+    ) -> Self {
+        Self::new(
+            ctx.pulse_timer(trig, echo),
+            Hcsr04Config {
+                speed_of_sound,
+                min,
+                max,
+                trigger,
+                timeout,
+            },
+        )
     }
 }
 
