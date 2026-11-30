@@ -164,10 +164,18 @@ hardware:
   its range and its timeout, and turns an echo time into a distance.
 
 A component is built from its driver and a config struct with defaults, such
-as `Stepper::new(driver, StepperConfig { steps_per_rev: 400, ..Default::default() })`,
-which is what the macro writes for a block. Core has no clock, so a component
-that takes time to finish says how long instead of waiting: `Servo::set`
-returns the travel time.
+as `Stepper::new(driver, StepperConfig { steps_per_rev: 400, ..Default::default() })`.
+Required parts are arguments of `new`, so its signature shows what must be
+given. Core has no clock, so a component that takes time to finish says how
+long instead of waiting: `Servo::set` returns the travel time.
+
+The macro builds a block with a builder instead: one method per field, then
+`build`, as `Stepper::builder().steps_per_rev(400).driver(driver).build(&mut ctx)`.
+A struct literal cannot work there. A config holding pins is generic over
+each pin's type, because PIO pins cannot be erased to `AnyPin`, so
+`..Default::default()` cannot fill an unlisted optional pin, and required pins
+have no default at all. The builder tracks the required fields in its type,
+so a missing one fails to compile, and unlisted fields keep their defaults.
 
 A **driver** is the hardware primitive behind a component, supplied by the
 platform. It is kept as small as possible:
@@ -352,9 +360,10 @@ lift: Stepper {
   single `bind_interrupts!` covers both capek's resources and the user's.
 - Each PIO program is loaded once per block, by the first driver that needs
   it.
-- Each driver declares how many state machines and DMA channels it needs.
-  Generated code checks the total against the chip at compile time, so running
-  out is a compile error rather than a panic at boot.
+- The `robot!` macro knows how many state machines and DMA channels each RP
+  driver needs and allocates them while it expands, so running out is a
+  compile error rather than a panic at boot, and only the blocks and channels
+  in use are given to `RpCtx` and bound.
 - Chip setup comes from embassy-rp's `rt` feature, which emits the RP2040
   boot loader or the RP2350 image definition. `capek-rp` enables it together
   with the time driver and the critical section implementation.
@@ -1021,27 +1030,79 @@ Defaults fill in whatever is not listed.
 component a commanded one. Inside an `on` block, a mutex name refers to a
 writer with its own identity.
 
+The types the generated code has to name, for statics and robot fields, are
+read off the blocks. A stepper's `driver:` block gives `Stepper<StepDir>`. A
+table in the macro knows the generic parameters of capek's own components, so
+`profile: SCurve { .. }` gives the drivetrain's mutex the type
+`DriveCommand<SCurve>`, and an owned drivetrain the type
+`Drivetrain<SCurve, StepDir, Buffered>`. A proc macro sees only the block, not
+the types in capek-core, so the table is a copy that changes whenever one of
+those components changes its generics. Where a type cannot be read off a
+block, such as `profile: fast_profile()` or a component of your own, the macro
+stops with an error at that field, and the block names the type with its
+generic arguments, as `drivetrain: Drivetrain<SCurve> { .. }` or
+`drive: DriveCommand<SCurve>`.
+
+Two more sections hand things to your own code:
+
+- `peripherals { led: PIN_25, spi: SPI0 }` adds raw peripherals as robot
+  fields, for plain embassy-rp code.
+- `interrupts { DMA_IRQ_0 => dma::InterruptHandler<DMA_CH5>; }` adds lines to
+  the firmware's single `bind_interrupts!`, whose struct is `Irqs`. A line
+  capek also uses, such as `DMA_IRQ_0`, is merged into capek's.
+
+The macro allocates platform resources itself while it expands, so capek
+takes and binds only what its drivers use. A per-platform table in the macro,
+chosen by the chip feature, knows what each platform driver needs, such as
+one state machine and one DMA channel for `StepDir` on RP, and the chip's
+names for them. Each driver takes the next free state machine, PIO0 first,
+and the next free DMA channel, skipping any named in `peripherals` or in
+another driver's `pio`, `sm` or `dma` fields. A driver of your own that needs
+PIO or DMA names its resources with those fields. Running out is a compile
+error at the driver that did not fit. The table makes the macro
+platform-aware, in the same way the type table makes it aware of capek's
+components.
+
 ### What it generates
 
-- `mod topics`: one `CommandMutex` per declared command type, and one `Watch`
-  or `Signal` per sensor.
-- Interrupt bindings for exactly the peripherals in use, through the selected
-  platform.
-- One task per sensor, per commanded component and for the link. Each task
-  takes the peripherals it needs, builds its part inside and calls the part's
-  `Service::run`.
-- The robot struct: owned components as direct fields, `Writer` handles for
-  commanded components, sensor endpoints. Field types are the facade aliases,
-  such as `Drivetrain` or `Gripper`, so they are always nameable.
-- `init`, which sets up the chip through the selected platform, moves each
-  peripheral where it belongs and spawns the tasks.
-- The compile-time check of platform resources, such as PIO state machines.
+The hand-written expansion in
+[`examples/src/bin/expansion.rs`](examples/src/bin/expansion.rs) shows the
+output for a full block, and the macro is built to match it.
+
+- `mod topics`: one `static` `CommandMutex` per declared command, built with
+  its `const fn new`, and one `Watch` or `Signal` per sensor once sensors
+  publish.
+- Writer identities: 0 for the robot, which the strategy uses, then one per
+  sensor writing to a mutex, shared by its callbacks so that a sensor's
+  `Start` releases its own `Stop`. The link takes the next one.
+- One `bind_interrupts!`, binding the handlers of the PIO blocks and DMA
+  channels the drivers use, plus the lines of the `interrupts` section.
+- `init`, a hidden associated function of the robot struct. It initialises
+  the chip, gives the platform context the PIO blocks and DMA channels the
+  drivers use, builds every driver, spawns the tasks and returns the robot.
+  The context is dropped at its end: a PIO block keeps running while a driver
+  holds one of its state machines.
+- One task per sensor, per commanded component and for the link. The task
+  takes its drivers, built in `init` where the context lives, builds its
+  component around them and calls `Service::run`. Rust infers the
+  component's type inside the task, so only driver types are named.
+- Each `on` callback as a closure over the sensor's writer, wrapped so it
+  returns `()`.
+- The robot struct: owned components as direct fields, a `Writer` for each
+  commanded component named after its mutex, and the fields of the
+  `peripherals` section.
+- No resource check in the output: the macro checks while it allocates.
 - `RobotCommand`, the link's command enum.
-- `#[capek::main]`, which wraps the Embassy entry point, runs the platform's
-  chip setup, and hands the robot to your `main`.
+- `#[capek::main]`, which renames your `main`, because Embassy's entry point
+  takes that name, and adds the entry point, which builds the robot with
+  `init` and hands it to your `main`.
 
 Generated code only names paths under `::capek`, never a platform crate
-directly. A pin used twice is a move error from the compiler at its second use.
+directly; the expansion still names embassy items until the facade re-exports
+them. A pin used twice is a move error from the compiler at its second use.
+Firmware still depends on `embassy-executor` itself, to choose its
+architecture features, and because Embassy's entry macro names
+`::embassy_executor`.
 
 ## Link
 
@@ -1226,7 +1287,7 @@ as work progresses.
 
 ### M4: Macros
 
-- [ ] `docs(examples): add hand-written expansion of a robot! block`
+- [x] `docs(examples): add hand-written expansion of a robot! block`
 - [ ] `feat(core): add Build and Ctx traits`
 - [ ] `feat(macros): parse robot! blocks`
 - [ ] `feat(macros): generate topics, tasks and init`
@@ -1357,25 +1418,18 @@ back after the next reset.
 - Erasing PIO state machine types inside the RP drivers costs one `match` per
   DMA chunk of 32 words; the DMA channel is already erased by embassy-rp. The
   cost is to be measured on hardware.
-- How the compile-time resource check is expressed generically, so the macro
-  stays platform-neutral, is to be settled in M4.
-- `Build` and `Ctx` are shaped by the hand-written expansion in M4, which has
-  to answer three questions. The macro cannot write `<T as Build>::Config { .. }`
-  while qualified paths in struct expressions are unstable, so configs need a
-  name it can derive or a generated builder. A config holding pins is generic
-  over each pin's type, so `..Default::default()` cannot fill an optional pin
-  such as `en:`. And creating the platform's `Ctx` needs its peripherals and
-  interrupt bindings, so `Platform` needs a step that builds it. `capek-rp` exposes the chip
-  totals it checks against: `PIO_BLOCKS`, `STATE_MACHINES` and `DMA_CHANNELS`.
-- With `robot!` and `#[capek::main]`, the macro generates the firmware's single
-  `bind_interrupts!`. How the user adds their own handlers to it, such as for
-  a DMA channel used by async SPI, is to be settled in M4.
-- `#[capek::main]` hands the user only the robot. How the peripherals not
-  given to `RpCtx` or the robot reach user code, for example as a second
-  argument to `main`, is to be settled in M4.
-- The `robot!` macro must decide which PIO blocks and DMA channels to give
-  `RpCtx`, from what the drivers declare and the `pio`, `sm` and `dma` fields.
-  This is to be settled in M4.
+- `Build` and `Ctx` follow the hand-written expansion, with parts built by
+  builders. Two things stay open for the commit that adds them:
+  - Every type written as a block needs a builder, plain data such as
+    profiles and strategies included, so a derive in `capek-macros` may have
+    to write them.
+  - A builder has to make the platform's `Delay`, and `embassy_time::Delay`
+    has no `Default`; the expansion writes `Delay {}`, which only works for a
+    unit struct.
+- The blocks in this document write durations as `20.ms()` and `320.us()`,
+  but `UnitExt` has no such methods; the expansion writes
+  `Duration::from_millis(20)`. Whether `UnitExt` gains `ms` and `us`
+  returning `core::time::Duration` is to be settled in M4.
 - The embassy-boot and embassy-boot-rp releases must pair with embassy-rp
   0.10, and their shared dependencies go in `[workspace.dependencies]`.
   Whether embassy-boot-rp supports the RP2350 is to be confirmed in M6.
