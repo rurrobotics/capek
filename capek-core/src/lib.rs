@@ -12,6 +12,7 @@
 
 pub mod command;
 pub mod components;
+pub mod ctx;
 pub mod driver;
 pub mod filter;
 pub mod motion;

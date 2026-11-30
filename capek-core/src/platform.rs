@@ -7,8 +7,9 @@
 //! something out fails to compile in its own crate, so the contract is checked
 //! rather than hoped for.
 //!
-//! The command context and the USB transport join the trait together with
-//! their own traits.
+//! The USB transport joins the trait together with its own trait. The
+//! platform context is not part of it: builders reach it through
+//! [`crate::ctx`].
 
 use crate::driver::{PulseTimer, ServoDriver, StepperDriver};
 use embedded_hal::digital::{InputPin, OutputPin};
