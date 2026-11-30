@@ -17,3 +17,6 @@ syn.workspace = true
 [dev-dependencies]
 # The block helpers the generated code names, for the tests and doctests.
 capek-core.workspace = true
+# Formats the expansion snapshots, reparsing them with the syn they target.
+prettyplease = "0.2"
+syn2 = { package = "syn", version = "2", features = ["full"] }

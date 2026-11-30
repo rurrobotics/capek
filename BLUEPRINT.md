@@ -1407,7 +1407,7 @@ as work progresses.
 - [x] `feat(macros): parse robot! blocks`
 - [x] `feat(macros): generate topics, tasks, init, writers and trigger callbacks`
 - [x] `feat(macros): add #[capek::main]`
-- [ ] `test(macros): add expansion snapshots`
+- [x] `test(macros): add expansion snapshots`
 - [ ] `test(examples): add a component and a sensor of the user's own`
 
 ### M5: Link
