@@ -47,12 +47,11 @@ use crate::motion::planner::{MAX_SPANS, Span, Trajectory, plan_speeds};
 use crate::motion::profile::{Profile, State};
 use crate::motion::route::{Route, RoutePath};
 use crate::motion::stepgen::StepGen;
+use crate::motion::strategy::{Realtime, Slice, StepStrategy, Stopped};
 use crate::service::Service;
 use crate::units::{Angle, Length, Speed};
-use core::task::Poll;
 use core::time::Duration;
 use embassy_futures::join::join;
-use embassy_futures::poll_once;
 use heapless::Vec;
 
 /// The time slice a drivetrain plans and feeds its wheels in.
@@ -62,8 +61,10 @@ const SLICE: Duration = Duration::from_millis(1);
 ///
 /// Wheels are ordered `[left, right]`, and a wheel mounted mirrored is
 /// inverted in its own [`StepperConfig`](crate::components::StepperConfig).
-/// Each move plans its speeds with the profile and feeds the wheels slice by
-/// slice. The pose is tracked from the steps the wheels are given.
+/// Each move plans its speeds with the profile and hands its slices to the
+/// step strategy `S`, [`Realtime`] unless
+/// [`with_strategy`](Self::with_strategy) names another. The pose is tracked
+/// from the steps the wheels are given.
 ///
 /// Owned, its methods move it, and dropping a move's future halts both
 /// wheels at once, the hard stop, taking the steps that were never made off
@@ -72,7 +73,7 @@ const SLICE: Duration = Duration::from_millis(1);
 ///
 /// See the [module documentation](self) for an example.
 #[derive(Debug)]
-pub struct Drivetrain<D: StepperDriver, P: Profile> {
+pub struct Drivetrain<D: StepperDriver, P: Profile, S: StepStrategy<2> = Realtime> {
     wheels: [Stepper<D>; 2],
     geometry: Differential,
     profile: P,
@@ -82,6 +83,7 @@ pub struct Drivetrain<D: StepperDriver, P: Profile> {
     pose: Pose,
     /// Wheel steps already counted into the pose.
     counted: [i32; 2],
+    strategy: S,
 }
 
 impl<D: StepperDriver, P: Profile> Drivetrain<D, P> {
@@ -109,6 +111,24 @@ impl<D: StepperDriver, P: Profile> Drivetrain<D, P> {
             resolution,
             stepgen: StepGen::new(step, D::TICK_HZ),
             pose: Pose::ORIGIN,
+            strategy: Realtime,
+        }
+    }
+}
+
+impl<D: StepperDriver, P: Profile, S: StepStrategy<2>> Drivetrain<D, P, S> {
+    /// The same drivetrain with `strategy` deciding when step timings are
+    /// computed.
+    pub fn with_strategy<T: StepStrategy<2>>(self, strategy: T) -> Drivetrain<D, P, T> {
+        Drivetrain {
+            wheels: self.wheels,
+            geometry: self.geometry,
+            profile: self.profile,
+            resolution: self.resolution,
+            stepgen: self.stepgen,
+            pose: self.pose,
+            counted: self.counted,
+            strategy,
         }
     }
 
@@ -180,8 +200,7 @@ impl<D: StepperDriver, P: Profile> Drivetrain<D, P> {
         spans: &[Span],
         commands: Option<&CommandMutex<DriveCommand<P>, Po>>,
     ) -> Option<(Seq, DriveCommand<P>)> {
-        let pieces = plan_speeds(&self.profile, spans, Speed::ZERO, Speed::ZERO);
-        let mut trajectory = Trajectory::new(self.profile.clone(), pieces, State::REST);
+        let mut trajectory = replan(&self.profile, spans, State::REST);
         let mut held = commands.is_some_and(|c| matches!(c.status(), Status::Held(_)));
         let mut aborted = false;
         let mut next = None;
@@ -195,52 +214,64 @@ impl<D: StepperDriver, P: Profile> Drivetrain<D, P> {
             wheel.enable();
         }
         loop {
-            let event = if !trajectory.is_done() {
-                let state = trajectory.advance(SLICE);
-                this.stepgen
-                    .feed(&mut this.wheels, path.axes(state.s), SLICE)
-                    .await;
-                this.track();
+            let from = trajectory.state();
+            let slices = || {
+                (!trajectory.is_done()).then(|| {
+                    let state = trajectory.advance(SLICE);
+                    let axes = path.axes(state.s);
+                    Slice {
+                        state,
+                        axes,
+                        dt: SLICE,
+                    }
+                })
+            };
+            let (pose, counted, geometry) = (&mut this.pose, &mut this.counted, &this.geometry);
+            let interrupt = async move {
                 match commands {
-                    Some(commands) => match poll_once(commands.next()) {
-                        Poll::Ready(event) => event,
-                        Poll::Pending => continue,
-                    },
-                    None => continue,
+                    Some(commands) => commands.next().await,
+                    None => core::future::pending().await,
                 }
-            } else {
-                let [left, right] = &mut this.wheels;
-                join(left.finish(), right.finish()).await;
-                match commands {
-                    // Paused at rest along the path: wait for what comes next.
-                    Some(commands) if held && !aborted => commands.next().await,
-                    _ => break,
+            };
+            let stopped = this
+                .strategy
+                .run(
+                    &mut this.stepgen,
+                    &mut this.wheels,
+                    from,
+                    slices,
+                    |wheels| track(pose, counted, geometry, wheels),
+                    interrupt,
+                )
+                .await;
+            let (event, state) = match stopped {
+                Stopped::Interrupted(event, state) => (event, state),
+                Stopped::Done => {
+                    let [left, right] = &mut this.wheels;
+                    join(left.finish(), right.finish()).await;
+                    match commands {
+                        // Paused at rest along the path: wait for what comes next.
+                        Some(commands) if held && !aborted => {
+                            (commands.next().await, trajectory.state())
+                        }
+                        _ => break,
+                    }
                 }
             };
             // Holds are tracked through an abort too: the goal that replaces
             // the move starts from them.
             match event {
-                Event::Pause => {
-                    held = true;
-                    if !aborted {
-                        trajectory.stop();
-                    }
-                }
-                Event::Resume => {
-                    held = false;
-                    if !aborted {
-                        let state = trajectory.state();
-                        let rest = remaining(spans, state.s);
-                        let pieces = plan_speeds(&this.profile, &rest, state.v, Speed::ZERO);
-                        trajectory = Trajectory::new(this.profile.clone(), pieces, state);
-                    }
-                }
-                Event::Abort => {
-                    aborted = true;
-                    trajectory.stop();
-                }
+                Event::Pause => held = true,
+                Event::Resume => held = false,
+                Event::Abort => aborted = true,
                 // Only after an abort: a goal replacing this move.
                 Event::Run(seq, command) => next = Some((seq, command)),
+            }
+            // The strategy may have taken words back: plan again from where
+            // the delivered ones end.
+            trajectory = replan(&this.profile, spans, state);
+            if held || aborted {
+                trajectory.stop();
             }
         }
         core::mem::forget(guard);
@@ -250,14 +281,36 @@ impl<D: StepperDriver, P: Profile> Drivetrain<D, P> {
     /// Adds the steps the wheels were given since the last update to the
     /// pose.
     fn track(&mut self) {
-        let steps = self.wheels.each_ref().map(|wheel| wheel.steps());
-        let [left, right] = [0, 1].map(|k| {
-            let rotation = self.wheels[k].angle_of(steps[k] - self.counted[k]);
-            self.geometry.wheel_distance(rotation)
-        });
-        self.pose = self.geometry.odometry(self.pose, left, right);
-        self.counted = steps;
+        track(
+            &mut self.pose,
+            &mut self.counted,
+            &self.geometry,
+            &self.wheels,
+        );
     }
+}
+
+/// Adds the steps `wheels` were given since `counted` to `pose`.
+fn track<D: StepperDriver>(
+    pose: &mut Pose,
+    counted: &mut [i32; 2],
+    geometry: &Differential,
+    wheels: &[Stepper<D>; 2],
+) {
+    let steps = wheels.each_ref().map(|wheel| wheel.steps());
+    let [left, right] = [0, 1].map(|k| {
+        let rotation = wheels[k].angle_of(steps[k] - counted[k]);
+        geometry.wheel_distance(rotation)
+    });
+    *pose = geometry.odometry(*pose, left, right);
+    *counted = steps;
+}
+
+/// The rest of `spans` from `state`, planned to end at rest.
+fn replan<P: Profile>(profile: &P, spans: &[Span], state: State) -> Trajectory<P> {
+    let rest = remaining(spans, state.s);
+    let pieces = plan_speeds(profile, &rest, state.v, Speed::ZERO);
+    Trajectory::new(profile.clone(), pieces, state)
 }
 
 /// The part of `spans` after `s`.
@@ -355,8 +408,12 @@ impl<P, Po: Policy> Writer<'_, DriveCommand<P>, Po> {
     }
 }
 
-impl<D: StepperDriver, P: Profile, Po: Policy> Service<&CommandMutex<DriveCommand<P>, Po>>
-    for Drivetrain<D, P>
+impl<D, P, S, Po> Service<&CommandMutex<DriveCommand<P>, Po>> for Drivetrain<D, P, S>
+where
+    D: StepperDriver,
+    P: Profile,
+    S: StepStrategy<2>,
+    Po: Policy,
 {
     async fn run(mut self, commands: &CommandMutex<DriveCommand<P>, Po>) -> ! {
         let mut next = None;
@@ -404,9 +461,11 @@ impl<D: StepperDriver, P: Profile, Po: Policy> Service<&CommandMutex<DriveComman
 
 /// Halts both wheels when a move is dropped, and takes the steps they never
 /// made off the pose.
-struct HaltOnDrop<'a, D: StepperDriver, P: Profile>(&'a mut Drivetrain<D, P>);
+struct HaltOnDrop<'a, D: StepperDriver, P: Profile, S: StepStrategy<2>>(
+    &'a mut Drivetrain<D, P, S>,
+);
 
-impl<D: StepperDriver, P: Profile> Drop for HaltOnDrop<'_, D, P> {
+impl<D: StepperDriver, P: Profile, S: StepStrategy<2>> Drop for HaltOnDrop<'_, D, P, S> {
     fn drop(&mut self) {
         for wheel in &mut self.0.wheels {
             wheel.halt();

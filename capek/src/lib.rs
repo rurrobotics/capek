@@ -55,9 +55,10 @@ pub type Output = capek_core::Output<<Selected as Platform>::Output>;
 /// An HC-SR04 on the selected platform's pulse timer.
 pub type Hcsr04 = capek_core::Hcsr04<<Selected as Platform>::PulseTimer>;
 
-/// A drivetrain with profile `P`, its wheels on [`StepDir`] unless another
-/// driver is named.
-pub type Drivetrain<P, D = StepDir> = capek_core::Drivetrain<D, P>;
+/// A drivetrain with profile `P`, its wheels on [`StepDir`] and its steps
+/// generated in real time unless another driver or strategy is named.
+pub type Drivetrain<P, D = StepDir, S = motion::strategy::Realtime> =
+    capek_core::Drivetrain<D, P, S>;
 
 /// A proximity sensor on an [`Hcsr04`], unfiltered, unless another filter or
 /// distance sensor is named, waiting on the platform's [`Delay`].

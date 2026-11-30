@@ -258,7 +258,7 @@ pub type Servo<D = <P as Platform>::Servo>     = capek_core::Servo<D>;
 pub type Button                                = capek_core::Button<<P as Platform>::Input, Delay>;
 pub type Output                                = capek_core::Output<<P as Platform>::Output>;
 pub type Hcsr04                                = capek_core::Hcsr04<<P as Platform>::PulseTimer>;
-pub type Drivetrain<Pr, D = StepDir>           = capek_core::Drivetrain<D, Pr>;  // Pr: the profile
+pub type Drivetrain<Pr, D = StepDir, S = Realtime> = capek_core::Drivetrain<D, Pr, S>;  // Pr: the profile
 ```
 
 - `Stepper` is generic over its driver. Which driver it gets is decided by the
@@ -815,7 +815,7 @@ tells the drivetrain the motion state to replan from: the state at the end of
 the last slice whose words will all run.
 
 ```rust
-pub struct Slice<const N: usize> { pub state: State, pub axes: [Length; N] }
+pub struct Slice<const N: usize> { pub state: State, pub axes: [Length; N], pub dt: Duration }
 
 pub enum Stopped<E> {
     Done,                                          // the source ran out and every word is queued
@@ -827,23 +827,24 @@ pub trait StepStrategy<const N: usize> {
         &mut self,
         stepgen: &mut StepGen<N>,
         steppers: &mut [Stepper<D>; N],
+        from: State,                               // where the move stands before the first slice
         next: impl FnMut() -> Option<Slice<N>>,    // advances the trajectory by one slice
+        moved: impl FnMut(&[Stepper<D>; N]),       // words were queued or taken back: track the pose
         interrupt: impl Future<Output = E>,        // commands.next(), or pending() when owned
     ) -> Stopped<E>;
 }
 ```
 
-- `Drivetrain<D, P, S: StepStrategy<2> = Realtime>`; the `strategy:` field of
-  `robot!` sets `S`.
-- `drive` becomes a loop around `run`. On `Interrupted`, it drops the
-  trajectory, which has run ahead, and plans from the returned state as it
-  does today: the shortest stop for a hold or an abort, the rest of the path
-  for a release. The wait while paused at rest stays in the drivetrain.
+- `Drivetrain<D, P, S: StepStrategy<2> = Realtime>`; `with_strategy` and the
+  `strategy:` field of `robot!` set `S`.
+- `drive` is a loop around `run`. After every `Interrupted`, it drops the
+  trajectory, which may have run ahead, and plans again from the returned
+  state: the shortest stop while held or aborted, the rest of the path
+  otherwise. The wait while paused at rest stays in the drivetrain.
 - A strategy that takes words back rewinds `StepGen` itself, so the
   drivetrain never sees checkpoints.
-- The pose is updated after each `run` and after a halt, not every slice. A
-  route starts from the pose at rest, and nothing reads the pose while a move
-  runs: an owned drivetrain is borrowed, a commanded one has no topic yet.
+- The pose is updated through `moved` whenever words are queued or taken
+  back, so odometry integrates small steps even on curves, and after a halt.
 
 #### `Realtime`
 
@@ -920,7 +921,6 @@ Decisions to review:
   implementation, at the cost of a second batch it may never use.
 - The default sizes: 64 words and 16 checkpoints cover a 20 ms horizon at up
   to 6400 steps per second per axis, in about 3 KB with two axes.
-- Updating the pose only between runs.
 
 ### Hardware side on RP
 
@@ -1217,7 +1217,7 @@ as work progresses.
 - [x] `feat(core): add proximity sensor`
 - [x] `feat(core): add optional button debouncing`
 - [x] `feat(core): report undelivered step words without halting`
-- [ ] `feat(core): add the StepStrategy trait with Realtime`
+- [x] `feat(core): add the StepStrategy trait with Realtime`
 - [ ] `feat(core): add Buffered step strategy`
 - [ ] `feat(core): add Precomputed preset of Buffered`
 
