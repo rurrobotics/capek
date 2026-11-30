@@ -1406,7 +1406,7 @@ as work progresses.
 - [x] `docs(examples): build the expansion with blocks and the setup macro`
 - [x] `feat(macros): parse robot! blocks`
 - [x] `feat(macros): generate topics, tasks, init, writers and trigger callbacks`
-- [ ] `feat(macros): add #[capek::main]`
+- [x] `feat(macros): add #[capek::main]`
 - [ ] `test(macros): add expansion snapshots`
 - [ ] `test(examples): add a component and a sensor of the user's own`
 

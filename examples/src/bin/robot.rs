@@ -15,7 +15,6 @@ use capek::motion::strategy::Buffered;
 use capek::units::UnitExt;
 use capek::{Button, Drivetrain, Hcsr04, Proximity, StepDir, Stepper};
 use core::time::Duration;
-use embassy_executor::Spawner;
 use embassy_rp::gpio::{Level, Output};
 use panic_halt as _;
 
@@ -64,15 +63,11 @@ capek::robot! {
 }
 
 /// Waits for the starter cord, lights the LED and drives.
-async fn strategy(mut robot: Ninja) {
+#[capek::main]
+async fn main(mut robot: Ninja) {
     robot.starter.wait_press().await.unwrap();
     let _led = Output::new(robot.led, Level::High);
     robot.drive.forward(500.mm()).await;
     robot.drive.turn(90.deg()).await;
     robot.drive.backward(200.mm()).await;
-}
-
-#[embassy_executor::main]
-async fn main(spawner: Spawner) {
-    strategy(Ninja::init(spawner)).await
 }

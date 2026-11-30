@@ -8,6 +8,7 @@
 use proc_macro::TokenStream;
 
 mod block;
+mod entry;
 mod robot;
 
 /// Makes a type usable as a block in `robot!`.
@@ -124,6 +125,28 @@ pub fn block(attr: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro]
 pub fn robot(input: TokenStream) -> TokenStream {
     robot::expand(input.into())
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// The firmware's entry point: hands the robot to an `async fn main`.
+///
+/// ```ignore
+/// #[capek::main]
+/// async fn main(mut robot: Ninja) {
+///     robot.starter.wait_press().await.unwrap();
+///     robot.drive.forward(500.mm()).await;
+/// }
+/// ```
+///
+/// It renames the function to `__capek_main`, as Embassy's entry point takes
+/// the name `main`, and adds that entry point through
+/// `#[embassy_executor::main]`, which builds the robot with its `init` and
+/// awaits the function. The firmware depends on `embassy-executor` itself,
+/// to choose its architecture features.
+#[proc_macro_attribute]
+pub fn main(attr: TokenStream, item: TokenStream) -> TokenStream {
+    entry::expand(attr.into(), item.into())
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }
