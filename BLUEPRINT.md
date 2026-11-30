@@ -430,6 +430,7 @@ pub trait Command { fn class(&self) -> Class; }   // Goal, Hold, Release or Abor
 pub trait Policy {
     fn decide(&mut self, writer: WriterId, class: Class) -> Decision; // Reject, Accept, Preempt
     fn holders(&self) -> Holders;
+    fn ended(&mut self, writer: WriterId) {}       // the writer's last goal ended
 }
 ```
 
@@ -461,10 +462,12 @@ per mutex with `policy:` and defaults to `PerWriterHold`.
 | Policy | Behaviour | Good for |
 |---|---|---|
 | `PerWriterHold` | `Stop` adds that writer's hold. `Start` removes only that writer's hold. Motion runs when no holds remain. A new goal replaces the running one; while held, it is accepted and waits. `Abort` keeps the holds. | Safety stops: the strategy cannot release a hold set by the proximity sensor. |
-| `LastWins` | One slot. The newest command replaces the pending one. | Components with a single writer. |
-| `Priority` | Each writer has a level. A command is accepted only at or above the current owner's level, until the owner releases. | Layered control, such as safety above link above strategy. |
+| `LastWins` | One hold shared by every writer: any `Stop` holds, any `Start` releases. The newest goal replaces the running one. `Abort` keeps the hold. | Components with a single writer. |
+| `Priority` | Each writer has a level, 0 by default. The writer of the last accepted goal or hold owns the component, and commands from below its level are rejected. A hold takes over the holds at or below its level; a release drops them, so a higher level can release a lower one's stop. The owner lets go when it releases, or once it has neither a hold nor a goal left. | Layered control, such as safety above link above strategy. |
 
-A custom policy is any type implementing `Policy`.
+A custom policy is any type implementing `Policy`. The mutex calls `ended`
+when a writer has no goal left, after storing any goal that replaces it, so a
+writer replacing its own goal keeps what it owns.
 
 ### Drivetrain commands
 
@@ -1064,7 +1067,7 @@ as work progresses.
 ### M3: Commands and components
 
 - [x] `feat(core): add command mutex`
-- [ ] `feat(core): add arbitration policies`
+- [x] `feat(core): add arbitration policies`
 - [ ] `feat(core): add Build, Ctx and Module traits`
 - [ ] `feat(core): add step strategies`
 - [ ] `feat(core): add drivetrain component`

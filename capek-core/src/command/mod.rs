@@ -261,11 +261,32 @@ struct State<C, P> {
 }
 
 impl<C, P> State<C, P> {
-    /// Ends a goal, for its `call` and the status.
+    /// The outcome of command `seq` from `writer`, once it has one.
+    fn outcome(&self, seq: Seq, writer: WriterId) -> Option<Outcome> {
+        let waiting = self.pending.as_ref().is_some_and(|g| g.seq == seq);
+        if waiting || self.running.is_some_and(|r| r.0 == seq) {
+            return None;
+        }
+        match self.outcomes[writer.index()] {
+            Some((s, outcome)) if s == seq => Some(outcome),
+            // A later goal of the same writer ended before this call looked:
+            // it replaced this one, unless this one had already completed.
+            _ => Some(Outcome::Replaced),
+        }
+    }
+}
+
+impl<C: Command, P: Policy> State<C, P> {
+    /// Ends a goal, for its `call` and the status. Tells the policy once
+    /// the writer has no goal left.
     fn finish_goal(&mut self, seq: Seq, writer: WriterId, outcome: Outcome) {
         self.outcomes[writer.index()] = Some((seq, outcome));
         self.last = Some((seq, outcome));
         self.callers.wake();
+        let waiting = self.pending.as_ref().is_some_and(|g| g.writer == writer);
+        if !waiting && !self.running.is_some_and(|r| r.1 == writer) {
+            self.policy.ended(writer);
+        }
     }
 
     /// Ends the waiting goal and the running one with `outcome`, telling the
@@ -291,22 +312,6 @@ impl<C, P> State<C, P> {
         }
     }
 
-    /// The outcome of command `seq` from `writer`, once it has one.
-    fn outcome(&self, seq: Seq, writer: WriterId) -> Option<Outcome> {
-        let waiting = self.pending.as_ref().is_some_and(|g| g.seq == seq);
-        if waiting || self.running.is_some_and(|r| r.0 == seq) {
-            return None;
-        }
-        match self.outcomes[writer.index()] {
-            Some((s, outcome)) if s == seq => Some(outcome),
-            // A later goal of the same writer ended before this call looked:
-            // it replaced this one, unless this one had already completed.
-            _ => Some(Outcome::Replaced),
-        }
-    }
-}
-
-impl<C: Command, P: Policy> State<C, P> {
     /// Takes `command` from `writer`. Returns its number, and its outcome if
     /// it has one at once: every command but an accepted goal.
     fn submit(&mut self, writer: WriterId, command: C) -> (Seq, Option<Outcome>) {
@@ -317,7 +322,14 @@ impl<C: Command, P: Policy> State<C, P> {
         let outcome = match (decision, class) {
             (Decision::Reject, _) => Some(Outcome::Rejected),
             (_, Class::Goal) => {
-                if let Some(old) = self.pending.take() {
+                // Stored first, so a writer replacing its own goal still has
+                // one when the old goal ends.
+                let new = Goal {
+                    seq,
+                    writer,
+                    command,
+                };
+                if let Some(old) = self.pending.replace(new) {
                     self.finish_goal(old.seq, old.writer, Outcome::Replaced);
                 }
                 if decision == Decision::Preempt
@@ -326,11 +338,6 @@ impl<C: Command, P: Policy> State<C, P> {
                     self.abort = true;
                     self.finish_goal(old, old_writer, Outcome::Replaced);
                 }
-                self.pending = Some(Goal {
-                    seq,
-                    writer,
-                    command,
-                });
                 None
             }
             (_, Class::Abort) => {
@@ -503,12 +510,12 @@ impl<C: Command, P: Policy> Writer<'_, C, P> {
 }
 
 /// Aborts goal `seq` when dropped, for a `call` that is dropped.
-struct Cancel<'a, C, P> {
+struct Cancel<'a, C: Command, P: Policy> {
     mutex: &'a CommandMutex<C, P>,
     seq: Seq,
 }
 
-impl<C, P> Drop for Cancel<'_, C, P> {
+impl<C: Command, P: Policy> Drop for Cancel<'_, C, P> {
     fn drop(&mut self) {
         self.mutex.with(|state| state.cancel(self.seq));
     }
@@ -684,6 +691,25 @@ mod tests {
         assert_eq!(m.status(), Status::Running(a));
         m.done(a);
         assert!(matches!(poll_once(m.next()), Poll::Ready(Event::Run(s, Cmd::Go(3))) if s == c));
+    }
+
+    #[test]
+    fn priority_owner_keeps_control_until_its_last_goal_ends() {
+        use policy::Priority;
+        const LINK: WriterId = WriterId::new(2);
+        let m = CommandMutex::new(Priority::new().with_level(LINK, 1));
+        m.writer(LINK).send(Cmd::Go(1));
+        assert!(matches!(poll_once(m.next()), Poll::Ready(Event::Run(..))));
+        // Replacing its own goal does not end the link's ownership.
+        let second = m.writer(LINK).send(Cmd::Go(2));
+        let rejected = poll_once(m.writer(STRATEGY).call(Cmd::Go(3)));
+        assert_eq!(rejected, Poll::Ready(Outcome::Rejected));
+        assert!(matches!(poll_once(m.next()), Poll::Ready(Event::Abort)));
+        assert!(matches!(poll_once(m.next()), Poll::Ready(Event::Run(s, _)) if s == second));
+        // Once its last goal is done, the strategy may command again.
+        m.done(second);
+        let goal = m.writer(STRATEGY).send(Cmd::Go(4));
+        assert!(matches!(poll_once(m.next()), Poll::Ready(Event::Run(s, _)) if s == goal));
     }
 
     #[test]
