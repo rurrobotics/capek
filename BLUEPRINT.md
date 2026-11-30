@@ -178,15 +178,17 @@ given. Core has no clock, so a component that takes time to finish says how
 long instead of waiting: `Servo::set` returns the travel time.
 
 The macro builds a block with a builder instead: one method per field, then
-`build`, as `Stepper::builder().steps_per_rev(400).driver(driver).build(&mut ctx)`.
+`build`, as `Block::new().steps_per_rev(400).driver(driver).build(&mut ctx)`.
 A struct literal cannot work there. A config holding pins is generic over
 each pin's type, because PIO pins cannot be erased to `AnyPin`, so
 `..Default::default()` cannot fill an unlisted optional pin, and required pins
-have no default at all. The builder tracks the required fields in its type,
-so a missing one fails to compile, and unlisted fields keep their defaults.
-`#[capek::block]` generates the builders through the `bon` crate, which only
-runs at compile time, and the positional function each one wraps stays
-private.
+have no default at all. The builder tracks the fields in its type, so a
+missing one fails to compile, and unlisted fields keep their defaults.
+`#[capek::block]` generates it from a block function, together with the type
+map described under [Parsing rules](#parsing-rules). It is capek's own rather
+than a crate such as `bon`, because a generic field needs a default that
+applies only when it is left out: `strategy` becomes `Realtime` then, while a
+`Buffered` given instead needs no `Default`.
 
 Every builder ends in `build(&mut ctx)`, `ctx` being the platform's context,
 such as `RpCtx`. A driver's builder takes its state machine and DMA channel
@@ -1063,14 +1065,27 @@ writer with its own identity.
 
 The types the generated code has to name, for statics and robot fields, come
 from the types themselves. Every type usable as a block, whether component,
-driver or plain data such as a profile, carries `#[capek::block]` on its
-builder function, which generates two things next to it:
+driver or plain data such as a profile, carries `#[capek::block]` on an impl
+block holding its block function, whose parameters are the block's fields.
+Next to it the attribute generates a hidden module `__capek_<Type>` with one
+`Block` type, a slot per field, each `Unset` or `Set`, which is both:
 
-- the builder, through `bon`, ending in `build(&mut ctx)`;
-- a type-level map from the block's field types to the type it builds: one
-  slot per builder parameter, a setter trait per field, and an impl of
-  `capek_core::block::Resolve` with the builder's own bounds, such as
-  `Stepper<D>, Stepper<D>, Differential, P, S` giving `Drivetrain<D, P, S>`.
+- the builder: `Block::new()`, a setter per field, then `build(&mut ctx)`.
+  `robot!` calls the module's `build(block, &mut ctx)` function, which
+  reports a missing field by name;
+- a type-level map from the block's field types to the type it builds: a
+  setter trait per field and an impl of `capek_core::block::Resolve<C>` with
+  the block function's own bounds, such as `Stepper<D>, Stepper<D>,
+  Differential, P, S` giving `Drivetrain<D, P, S>`. `C` is the context type,
+  as a `Button` built from it is `Button<C::Input, C::Delay>`.
+
+A field marked `#[default(expr)]` may be left out; a generic one names the
+default's type as `#[default(Type = expr)]` unless it can be read off the
+expression, such as `Realtime`. An `Option` field is `None` unless set, and
+`#[into]` lets a setter take anything that converts into the field's type,
+such as any pin into an erased one. `robot!` finds the module next to the
+block's path, so wherever a type is re-exported, its `__capek_<Type>` is
+re-exported with it, the facade's aliases included.
 
 `robot!` writes the type of a block as a chain of those setters, in the order
 the fields were written, with nested blocks resolved first, and Rust's trait
@@ -1113,9 +1128,11 @@ its own setup macro and nothing in `capek-macros` changes.
 A component or sensor of your own is used exactly like capek's:
 
 1. Write the type, generic over driver traits or other components as needed.
-2. Put `#[capek::block]` on its builder function. Its parameters are the
-   block's fields; a part such as a stepper is a parameter of that type, and
-   the platform primitives it makes come from the `Ctx` traits.
+2. Put `#[capek::block]` on an impl block holding its block function. Its
+   parameters are the block's fields, with `#[default(..)]` on optional
+   ones; a part such as a stepper is a parameter of that type, and the
+   platform primitives it makes come from the `Ctx` traits, through a `ctx`
+   parameter. Re-export `__capek_<Type>` wherever the type is re-exported.
 3. For a commanded component, define its command enum, implement `Command`
    for it, implement `Commanded` to name it, and implement `Service` reading
    from a `CommandMutex`.
@@ -1249,7 +1266,7 @@ panics before that point rolls back on the next reset.
 
 | You want to… | Do this |
 |---|---|
-| Use your own stepper or servo driver | Implement `StepperDriver` or `ServoDriver`, put `#[capek::block]` on its builder, then write `driver: YourDriver { .. }` in `robot!`. |
+| Use your own stepper or servo driver | Implement `StepperDriver` or `ServoDriver`, put `#[capek::block]` on its block function, then write `driver: YourDriver { .. }` in `robot!`. |
 | Use your own profile, path or filter | Implement `Profile` and `Plan`, `Path<N>`, or `Filter`. |
 | Write your own component or sensor | See [Blocks of your own](#blocks-of-your-own). |
 | Make a component commandable | Define a command enum that implements `Command`, implement `Commanded` and `Service` reading from a `CommandMutex`. |
@@ -1352,7 +1369,7 @@ as work progresses.
 - [x] `feat(core): add Ctx traits`
 - [x] `feat(rp): implement the Ctx traits for RpCtx`
 - [x] `feat(core): add Resolve, Commanded and Sensor traits`
-- [ ] `feat(macros): add #[capek::block]`
+- [x] `feat(macros): add #[capek::block]`
 - [ ] `feat(core): make components, profiles and strategies blocks`
 - [ ] `feat(rp): make the stepper drivers blocks`
 - [ ] `feat(rp): add the setup macro in capek-rp-macros`

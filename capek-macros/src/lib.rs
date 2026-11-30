@@ -1,5 +1,109 @@
 //! Procedural macros for capek.
 //!
-//! The `robot!` macro and the `#[capek::main]` attribute will live here. They
+//! `#[capek::block]` lives here, and `robot!` and `#[capek::main]` will. They
 //! are intentionally thin: everything they generate is ordinary public API
-//! that could also be written by hand.
+//! that could also be written by hand. None of them knows a platform or a
+//! component; what a type needs comes from the type itself.
+
+use proc_macro::TokenStream;
+
+mod block;
+
+/// Makes a type usable as a block in `robot!`.
+///
+/// It goes on an impl block holding one function, the block function, whose
+/// parameters are the block's fields and which returns the type it builds.
+/// Next to the impl it generates a hidden module `__capek_<Type>` holding
+/// `Block`, both the builder `robot!` fills and the type map it resolves:
+///
+/// - `Block::new()`, then one setter method per field, in any order, then
+///   `build(&mut ctx)`, which calls the block function. `robot!` calls the
+///   module's `build(block, &mut ctx)` function instead, so a missing field
+///   is reported by name;
+/// - a setter trait per field, so `robot!` can name the built type as
+///   `<<Block as field<T>>::Out as .. as Resolve<Ctx>>::Out` without knowing
+///   which generic parameter a field fills.
+///
+/// Wherever the type is re-exported, re-export `__capek_<Type>` with it, as
+/// `robot!` finds the module next to the type's path.
+///
+/// Fields:
+///
+/// - A parameter named `ctx`, a `&mut` reference to the platform's context,
+///   is not a field: `build` passes its context there. Without one, `build`
+///   still takes a context and ignores it.
+/// - A field whose type names a generic parameter takes its type from its
+///   value. `#[default(Type = expr)]`, or `#[default(expr)]` when the type can
+///   be read off the expression, such as `Realtime` or `Ema::new(0.2)`, gives
+///   it a default, used with its type only when the field is left out.
+/// - A field of a concrete type has that type even while unset.
+///   `#[default(expr)]` gives it a default, and `#[into]` lets its setter take
+///   anything that converts into it.
+/// - An `Option` of a concrete type is `None` unless set, and its setter
+///   takes the inner value.
+/// - Any other field left out is a compile error naming it.
+///
+/// The `crate = path` argument names the crate whose `block` module the
+/// generated code uses, `::capek` by default; capek's own crates pass
+/// `crate = crate` or `crate = ::capek_core`.
+///
+/// ```
+/// use capek_core::block::Resolve;
+///
+/// /// Two wheels, the gap between them, and how they are driven.
+/// pub struct Pair<D, S> {
+///     pub left: D,
+///     pub right: D,
+///     pub gap: u32,
+///     pub strategy: S,
+///     pub label: Option<&'static str>,
+/// }
+///
+/// #[derive(Debug, PartialEq)]
+/// pub struct Slow;
+///
+/// #[capek_macros::block(crate = ::capek_core)]
+/// impl<D: Copy, S> Pair<D, S> {
+///     fn block(
+///         left: D,
+///         right: D,
+///         #[default(10)] gap: u32,
+///         #[default(Slow)] strategy: S,
+///         label: Option<&'static str>,
+///     ) -> Self {
+///         Pair { left, right, gap, strategy, label }
+///     }
+/// }
+///
+/// fn main() {
+///     use __capek_Pair::{Block, left, right};
+///
+///     // What `robot!` writes for `Pair { right: .., left: .. }` on `u8`
+///     // wheels: the type, then the value.
+///     type Built = <<<Block as right<u8>>::Out as left<u8>>::Out as Resolve<()>>::Out;
+///     let pair: Built = Block::new().right(2u8).left(1u8).build(&mut ());
+///
+///     assert_eq!(pair.left + pair.right, 3);
+///     assert_eq!((pair.gap, pair.strategy, pair.label), (10, Slow, None));
+/// }
+/// ```
+///
+/// A required field left out does not compile:
+///
+/// ```compile_fail,E0277
+/// # pub struct Pair<D> { pub left: D, pub right: D }
+/// # #[capek_macros::block(crate = ::capek_core)]
+/// # impl<D: Copy> Pair<D> {
+/// #     fn block(left: D, right: D) -> Self { Pair { left, right } }
+/// # }
+/// # fn main() {
+/// // error: missing field `right` in this `Pair` block
+/// let pair = __capek_Pair::build(__capek_Pair::Block::new().left(1u8), &mut ());
+/// # }
+/// ```
+#[proc_macro_attribute]
+pub fn block(attr: TokenStream, item: TokenStream) -> TokenStream {
+    block::expand(attr.into(), item.into())
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}

@@ -1,6 +1,6 @@
 [package]
 name = "capek-macros"
-description = "Procedural macros for capek (robot!, #[capek::main])."
+description = "Procedural macros for capek: robot!, #[capek::main] and #[capek::block]."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,3 +10,10 @@ repository.workspace = true
 proc-macro = true
 
 [dependencies]
+proc-macro2.workspace = true
+quote.workspace = true
+syn.workspace = true
+
+[dev-dependencies]
+# The block helpers the generated code names, for the tests and doctests.
+capek-core.workspace = true
