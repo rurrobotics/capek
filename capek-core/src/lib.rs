@@ -24,4 +24,4 @@ pub mod units;
 #[cfg(test)]
 mod mock;
 
-pub use components::{Button, Drivetrain, Hcsr04, Output, Servo, Stepper};
+pub use components::{Button, Drivetrain, Hcsr04, Output, Proximity, Servo, Stepper};

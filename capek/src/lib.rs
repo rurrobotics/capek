@@ -57,3 +57,7 @@ pub type Hcsr04 = capek_core::Hcsr04<<Selected as Platform>::PulseTimer>;
 /// A drivetrain with profile `P`, its wheels on [`StepDir`] unless another
 /// driver is named.
 pub type Drivetrain<P, D = StepDir> = capek_core::Drivetrain<D, P>;
+
+/// A proximity sensor on an [`Hcsr04`], unfiltered, unless another filter or
+/// distance sensor is named, waiting on the platform's [`Delay`].
+pub type Proximity<F = filter::NoFilter, S = Hcsr04> = capek_core::Proximity<S, F, Delay>;

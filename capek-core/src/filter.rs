@@ -13,6 +13,7 @@
 //! | [`Biquad`] | Second-order IIR: low-pass, high-pass or notch. | Sharper roll-off than [`Ema`]; removing drift or a vibration frequency. |
 //! | [`Kalman`] | Scalar Kalman filter for a slowly changing value. | Fusing noisy readings when you know the noise levels. |
 //! | [`RateLimit`] | Caps the change per sample. | Slew-limiting setpoints or rejecting physically impossible jumps. |
+//! | [`NoFilter`] | Passes every sample through unchanged. | Where a filter is required but the readings need none. |
 //!
 //! Filters chain with [`Filter::then`]: the output of the first is the input
 //! of the second. All filters let the first sample through so the output
@@ -118,6 +119,26 @@ impl<A: Filter, B: Filter> Filter for Chain<A, B> {
         self.first.reset();
         self.second.reset();
     }
+}
+
+/// Passes every sample through unchanged, for where a filter is required but
+/// the readings need none.
+///
+/// ```
+/// use capek_core::filter::{Filter, NoFilter};
+/// use capek_core::units::UnitExt;
+///
+/// assert_eq!(NoFilter.update(42.mm()), 42.mm());
+/// ```
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NoFilter;
+
+impl Filter for NoFilter {
+    fn update<Q: Quantity>(&mut self, x: Q) -> Q {
+        x
+    }
+
+    fn reset(&mut self) {}
 }
 
 /// Exponential moving average, a first-order low-pass filter.

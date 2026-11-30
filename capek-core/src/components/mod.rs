@@ -7,12 +7,14 @@
 mod drivetrain;
 mod gpio;
 mod hcsr04;
+mod proximity;
 mod servo;
 mod stepper;
 
 pub use drivetrain::Drivetrain;
 pub use gpio::{Button, ButtonConfig, Output, OutputConfig};
 pub use hcsr04::{Hcsr04, Hcsr04Config};
+pub use proximity::Proximity;
 pub use servo::{Servo, ServoConfig};
 pub use stepper::{Stepper, StepperConfig};
 

@@ -129,7 +129,7 @@ capek-core/src/
 │   ├── drivetrain.rs Drivetrain<D, P>
 │   ├── linear_axis.rs LinearAxis<S, H>
 │   ├── gripper.rs    Gripper<S>
-│   ├── proximity.rs  Proximity<S: DistanceSensor>
+│   ├── proximity.rs  Proximity<S: DistanceSensor, F: Filter, T: DelayNs>
 │   └── starter.rs    Starter<I>
 └── behavior/         sequence, match clock
 ```
@@ -513,7 +513,8 @@ wheels. Other components get their own enums, for example
 ## Sensors and triggers
 
 A sensor task reads its hardware periodically, filters the reading, publishes
-it to a `Watch`, and checks its triggers.
+it to a `Watch`, and checks its triggers. Publishing comes with the topics in
+M4; until then the proximity sensor only checks its triggers.
 
 ```rust
 pub enum Trigger<Q> { Below(Q), Above(Q), Changed, Error, Every }
@@ -533,6 +534,13 @@ pub enum Trigger<Q> { Below(Q), Above(Q), Changed, Error, Every }
   nothing in range the HC-SR04 reads the far end of its range, 4 m.
 - Callbacks run inside the sensor task. They must be synchronous and short.
   They usually call `send` on a command mutex writer.
+- A sensor's service takes each trigger paired with its callback, as
+  `[(Trigger, &dyn Fn()); N]`, such as
+  `[(Below(60.mm()), &stop), (Above(80.mm()), &start)]`. The pair keeps a
+  trigger and its reaction together, so reordering cannot mismatch them.
+- Like ninja's, the proximity sensor waits `period` on the platform's `Delay`
+  after each reading. Readings that need no smoothing take `NoFilter`, which
+  the facade's `Proximity` defaults to.
 
 ```rust
 proximity: Proximity {
@@ -1111,7 +1119,7 @@ as work progresses.
 - [x] `feat(core): feed steppers slice by slice`
 - [x] `feat(core): add owned drivetrain`
 - [x] `feat(core): make the drivetrain commandable`
-- [ ] `feat(core): add proximity sensor`
+- [x] `feat(core): add proximity sensor`
 - [ ] `feat(core): add starter sensor`
 - [ ] `feat(core): report undelivered step words without halting`
 - [ ] `feat(core): add Buffered step strategy`
