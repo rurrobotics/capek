@@ -100,6 +100,7 @@ name = "capek"
 version = "0.1.0"
 dependencies = [
  "capek-core",
+ "capek-macros",
  "capek-rp",
 ]
 

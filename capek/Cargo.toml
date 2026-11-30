@@ -12,4 +12,5 @@ rp2040 = ["dep:capek-rp", "capek-rp/rp2040"]
 
 [dependencies]
 capek-core.workspace = true
+capek-macros.workspace = true
 capek-rp = { workspace = true, optional = true }

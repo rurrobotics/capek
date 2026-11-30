@@ -30,8 +30,6 @@ pub struct Robot {
 /// A command mutex from the `commands` section.
 pub struct CommandMutex {
     pub name: Ident,
-    /// The command type as written, for readers and the link.
-    pub command: Type,
     /// The policy type and its value; `PerWriterHold` when not given.
     pub policy: Option<(Type, Expr)>,
 }
@@ -231,7 +229,9 @@ fn section<T>(input: ParseStream, entry: fn(ParseStream) -> Result<T>) -> Result
 fn parse_command(input: ParseStream) -> Result<CommandMutex> {
     let name: Ident = input.parse()?;
     input.parse::<Token![:]>()?;
-    let command: Type = input.parse()?;
+    // The command type is written for readers; the mutex takes its type from
+    // the component it commands.
+    let _command: Type = input.parse()?;
     let mut policy = None;
     if input.peek(syn::token::Brace) {
         let content;
@@ -258,11 +258,7 @@ fn parse_command(input: ParseStream) -> Result<CommandMutex> {
             }
         }
     }
-    Ok(CommandMutex {
-        name,
-        command,
-        policy,
-    })
+    Ok(CommandMutex { name, policy })
 }
 
 /// Parses a raw peripheral: `name: PERIPHERAL`.

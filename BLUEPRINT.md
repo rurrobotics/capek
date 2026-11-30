@@ -1405,8 +1405,7 @@ as work progresses.
 - [x] `feat(rp): add the setup macro in capek-rp-macros`
 - [x] `docs(examples): build the expansion with blocks and the setup macro`
 - [x] `feat(macros): parse robot! blocks`
-- [ ] `feat(macros): generate topics, tasks and init`
-- [ ] `feat(macros): generate writers and trigger callbacks`
+- [x] `feat(macros): generate topics, tasks, init, writers and trigger callbacks`
 - [ ] `feat(macros): add #[capek::main]`
 - [ ] `test(macros): add expansion snapshots`
 - [ ] `test(examples): add a component and a sensor of the user's own`

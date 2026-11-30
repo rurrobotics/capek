@@ -19,6 +19,9 @@ compile_error!("capek: features `rp2350` and `rp2040` are mutually exclusive");
 
 pub use capek_core::*;
 
+/// `robot!` and `#[capek::block]`.
+pub use capek_macros::{block, robot};
+
 /// The RP2040 and RP2350 platform crate.
 #[cfg(any(feature = "rp2040", feature = "rp2350"))]
 pub use capek_rp as rp;
