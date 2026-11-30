@@ -6,6 +6,11 @@
 //! the `Peripherals` struct for plain embassy-rp code, such as async SPI with
 //! DMA or a PIO program of your own.
 //!
+//! `RpCtx` also implements the context traits of
+//! [`capek_core::ctx`], so core builders get the platform's delay, input and
+//! output pins and pulse timers from it, of the same types as
+//! [`Rp`](crate::Rp) names.
+//!
 //! `RpCtx` binds no interrupts itself. embassy-rp allows one
 //! `bind_interrupts!` per interrupt line in the whole firmware, and all DMA
 //! channels share `DMA_IRQ_0`, so the one `bind_interrupts!` of the firmware
@@ -37,8 +42,11 @@
 //! The examples in this crate do not run as doctests: they need an RP target
 //! and `Peripherals`, which do not exist on the host.
 
+use crate::PulseTimer;
+use capek_core::ctx::{Ctx, InputCtx, OutputCtx, Pull, PulseCtx};
 use embassy_rp::Peri;
 use embassy_rp::dma::{self, Channel, ChannelInstance};
+use embassy_rp::gpio::{self, Input, Level, Output};
 use embassy_rp::interrupt::typelevel::Binding;
 #[cfg(feature = "rp2350")]
 use embassy_rp::peripherals::PIO2;
@@ -328,3 +336,68 @@ pub enum SmSlot<'a, 'd> {
     #[cfg(feature = "rp2350")]
     Pio2Sm3(Slot<'a, 'd, PIO2, 3>),
 }
+
+impl Ctx for RpCtx<'_> {
+    type Delay = embassy_time::Delay;
+
+    fn delay(&mut self) -> embassy_time::Delay {
+        embassy_time::Delay
+    }
+}
+
+impl<'d, P: gpio::Pin> InputCtx<Peri<'d, P>> for RpCtx<'d> {
+    type Input = Input<'d>;
+
+    fn input(&mut self, pin: Peri<'d, P>, pull: Pull) -> Input<'d> {
+        let pull = match pull {
+            Pull::None => gpio::Pull::None,
+            Pull::Up => gpio::Pull::Up,
+            Pull::Down => gpio::Pull::Down,
+        };
+        Input::new(pin, pull)
+    }
+}
+
+impl<'d, P: gpio::Pin> OutputCtx<Peri<'d, P>> for RpCtx<'d> {
+    type Output = Output<'d>;
+
+    fn output(&mut self, pin: Peri<'d, P>) -> Output<'d> {
+        Output::new(pin, Level::Low)
+    }
+}
+
+impl<'d, T: gpio::Pin, E: gpio::Pin> PulseCtx<Peri<'d, T>, Peri<'d, E>> for RpCtx<'d> {
+    type PulseTimer = PulseTimer<'d>;
+
+    fn pulse_timer(&mut self, trig: Peri<'d, T>, echo: Peri<'d, E>) -> PulseTimer<'d> {
+        PulseTimer::new(trig, echo)
+    }
+}
+
+/// The types the context makes for `'static` pins are the ones [`Rp`](crate::Rp)
+/// names, so a part built from `RpCtx<'static>` has the facade's type.
+const _: () = {
+    use capek_core::platform::Platform;
+    use embassy_rp::peripherals::PIN_0;
+    type Pin = Peri<'static, PIN_0>;
+    type C = RpCtx<'static>;
+    fn same<T>(_: core::marker::PhantomData<T>, _: core::marker::PhantomData<T>) {}
+    let _ = || {
+        same(
+            core::marker::PhantomData::<<C as Ctx>::Delay>,
+            core::marker::PhantomData::<<crate::Rp as Platform>::Delay>,
+        );
+        same(
+            core::marker::PhantomData::<<C as InputCtx<Pin>>::Input>,
+            core::marker::PhantomData::<<crate::Rp as Platform>::Input>,
+        );
+        same(
+            core::marker::PhantomData::<<C as OutputCtx<Pin>>::Output>,
+            core::marker::PhantomData::<<crate::Rp as Platform>::Output>,
+        );
+        same(
+            core::marker::PhantomData::<<C as PulseCtx<Pin, Pin>>::PulseTimer>,
+            core::marker::PhantomData::<<crate::Rp as Platform>::PulseTimer>,
+        );
+    };
+};

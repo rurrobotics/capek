@@ -383,6 +383,9 @@ lift: Stepper {
   or a PIO program of your own. A whole PIO block is the smallest unit it
   takes. Each state machine comes with the block's shared `Common`, to load
   programs and claim pins, and with the PIO interrupt flag of the same number.
+- `RpCtx` implements the `capek_core::ctx` traits: `embassy_time::Delay`,
+  embassy-rp input and output pins, and `PulseTimer`, the same types `Rp`
+  names, so a part a core builder makes from it has the facade's type.
 - `RpCtx` binds no interrupts. embassy-rp allows one `bind_interrupts!` per
   interrupt line, and every DMA channel shares `DMA_IRQ_0`, so the firmware's
   single `bind_interrupts!` covers both capek's resources and the user's.
@@ -1347,7 +1350,7 @@ as work progresses.
 
 - [x] `docs(examples): add hand-written expansion of a robot! block`
 - [x] `feat(core): add Ctx traits`
-- [ ] `feat(rp): implement the Ctx traits for RpCtx`
+- [x] `feat(rp): implement the Ctx traits for RpCtx`
 - [ ] `feat(core): add Resolve, Commanded and Sensor traits`
 - [ ] `feat(macros): add #[capek::block]`
 - [ ] `feat(core): make components, profiles and strategies blocks`
