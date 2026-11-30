@@ -29,6 +29,20 @@ use capek_core::platform::Platform;
 #[cfg(any(feature = "rp2040", feature = "rp2350"))]
 pub type Selected = capek_rp::Rp;
 
+/// The selected platform's context, which builders take its resources from.
+/// `robot!` resolves block types against it.
+#[cfg(any(feature = "rp2040", feature = "rp2350"))]
+pub type Ctx = capek_rp::RpCtx<'static>;
+
+/// A peripheral of the selected chip, owned for the life of the firmware,
+/// such as `Peripheral<peripherals::PIN_6>`.
+#[cfg(any(feature = "rp2040", feature = "rp2350"))]
+pub type Peripheral<T> = capek_rp::embassy_rp::Peri<'static, T>;
+
+/// The selected chip's peripherals, by name.
+#[cfg(any(feature = "rp2040", feature = "rp2350"))]
+pub use capek_rp::embassy_rp::peripherals;
+
 /// Stepper driver for step/dir wiring on the selected platform.
 pub type StepDir = <Selected as Platform>::StepDir;
 

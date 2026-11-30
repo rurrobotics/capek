@@ -274,8 +274,10 @@ pub trait Platform {
 A platform crate that leaves something out fails to compile in its own crate,
 so the contract is checked rather than hoped for. `UsbSerial` joins the trait
 together with its own trait in M5. The platform's context is not part of it:
-the macro creates it through its platform table, and builders reach it
-through the traits in `capek_core::ctx`.
+the platform's setup macro creates it, builders reach it through the traits
+in `capek_core::ctx`, and the facade names its type, as `capek::Ctx`, with
+`capek::Peripheral<T>` and `capek::peripherals`, for the types `robot!`
+writes.
 
 ### Selecting a platform
 
