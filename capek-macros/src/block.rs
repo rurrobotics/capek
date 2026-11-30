@@ -63,6 +63,8 @@ impl Parse for Args {
 }
 
 /// How a field fills its slot.
+// A few per block, alive only while the macro runs, so size does not matter.
+#[allow(clippy::large_enum_variant)]
 enum Kind {
     /// Its type names a generic parameter, so a value or a declared default
     /// gives the type.
