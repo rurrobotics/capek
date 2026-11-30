@@ -5,6 +5,10 @@
 //! ends. Embassy tasks cannot be generic, so the `robot!` macro writes one
 //! concrete task per service, which only builds the part and calls `run`.
 //!
+//! The topics a service reads and writes are a type parameter rather than an
+//! associated type, so one implementation covers a command mutex with any
+//! policy.
+//!
 //! Owned components are not services: the strategy calls them directly.
 //!
 //! # Examples
@@ -31,10 +35,8 @@
 //!
 //! struct Lift;
 //!
-//! impl Service for Lift {
-//!     type Topics = &'static CommandMutex<Move>;
-//!
-//!     async fn run(self, commands: Self::Topics) -> ! {
+//! impl Service<&CommandMutex<Move>> for Lift {
+//!     async fn run(self, commands: &CommandMutex<Move>) -> ! {
 //!         loop {
 //!             if let Event::Run(seq, Move::Up) = commands.next().await {
 //!                 // A real lift would drive its motor here.
@@ -53,14 +55,11 @@
 
 /// A part that runs as its own task.
 ///
-/// See the [module documentation](self) for an example.
+/// `T` is what the service reads and writes, such as its
+/// [`CommandMutex`](crate::command::CommandMutex) or the channels a sensor
+/// publishes to. See the [module documentation](self) for an example.
 #[allow(async_fn_in_trait)]
-pub trait Service {
-    /// What the service reads and writes, such as its
-    /// [`CommandMutex`](crate::command::CommandMutex) or the channels a
-    /// sensor publishes to.
-    type Topics;
-
+pub trait Service<T> {
     /// Runs the part for the rest of the firmware's life.
-    async fn run(self, topics: Self::Topics) -> !;
+    async fn run(self, topics: T) -> !;
 }

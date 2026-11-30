@@ -1,8 +1,8 @@
-//! A differential drivetrain.
+//! A differential drivetrain, owned or commanded.
 //!
 //! # Examples
 //!
-//! Drive forward, turn left in place, and read the pose:
+//! Drive an owned drivetrain forward, turn left in place, and read the pose:
 //!
 //! ```
 //! use capek_core::components::{Drivetrain, Stepper, StepperConfig};
@@ -36,17 +36,23 @@
 //! assert!((pose.heading - 90.deg()).abs() < 0.5.deg());
 //! ```
 
+use crate::command::policy::Policy;
+use crate::command::{Class, Command, CommandMutex, Event, Outcome, Seq, Status, Writer};
 use crate::components::Stepper;
 use crate::driver::StepperDriver;
 use crate::motion::kinematics::{Differential, Pose};
 use crate::motion::path::{Line, Path, Turn};
-use crate::motion::planner::{Span, Trajectory, plan_speeds};
+use crate::motion::planner::{MAX_SPANS, Span, Trajectory, plan_speeds};
 use crate::motion::profile::{Profile, State};
 use crate::motion::route::{Route, RoutePath};
 use crate::motion::stepgen::StepGen;
+use crate::service::Service;
 use crate::units::{Angle, Length, Speed};
+use core::task::Poll;
 use core::time::Duration;
 use embassy_futures::join::join;
+use embassy_futures::poll_once;
+use heapless::Vec;
 
 /// The time slice a drivetrain plans and feeds its wheels in.
 const SLICE: Duration = Duration::from_millis(1);
@@ -58,8 +64,10 @@ const SLICE: Duration = Duration::from_millis(1);
 /// Each move plans its speeds with the profile and feeds the wheels slice by
 /// slice. The pose is tracked from the steps the wheels are given.
 ///
-/// Dropping a move's future halts both wheels at once, the hard stop, and
-/// takes the steps that were never made off the pose.
+/// Owned, its methods move it, and dropping a move's future halts both
+/// wheels at once, the hard stop, taking the steps that were never made off
+/// the pose. Commanded, it runs as a [`Service`] driven by
+/// [`DriveCommand`]s, and a hold decelerates and pauses it along its path.
 ///
 /// See the [module documentation](self) for an example.
 #[derive(Debug)]
@@ -67,6 +75,8 @@ pub struct Drivetrain<D: StepperDriver, P: Profile> {
     wheels: [Stepper<D>; 2],
     geometry: Differential,
     profile: P,
+    /// One step of the finer wheel, for profiles computed per step.
+    resolution: Length,
     stepgen: StepGen<2>,
     pose: Pose,
     /// Wheel steps already counted into the pose.
@@ -88,12 +98,14 @@ impl<D: StepperDriver, P: Profile> Drivetrain<D, P> {
         let step = wheels
             .each_ref()
             .map(|wheel| geometry.wheel_distance(wheel.step_angle()));
-        profile.set_resolution(Length::mm(step[0].as_mm().min(step[1].as_mm())));
+        let resolution = Length::mm(step[0].as_mm().min(step[1].as_mm()));
+        profile.set_resolution(resolution);
         Self {
             counted: wheels.each_ref().map(|wheel| wheel.steps()),
             wheels,
             geometry,
             profile,
+            resolution,
             stepgen: StepGen::new(step, D::TICK_HZ),
             pose: Pose::ORIGIN,
         }
@@ -110,10 +122,16 @@ impl<D: StepperDriver, P: Profile> Drivetrain<D, P> {
         self.pose = pose;
     }
 
+    /// Moves with `profile` from the next move on.
+    pub fn set_profile(&mut self, mut profile: P) {
+        profile.set_resolution(self.resolution);
+        self.profile = profile;
+    }
+
     /// Drives straight by `distance`; negative is backwards.
     pub async fn forward(&mut self, distance: Length) {
         let path = Line(distance);
-        self.drive(&path, &[Span::new(Path::<2>::length(&path))])
+        self.drive_owned(&path, &[Span::new(Path::<2>::length(&path))])
             .await;
     }
 
@@ -125,7 +143,7 @@ impl<D: StepperDriver, P: Profile> Drivetrain<D, P> {
     /// Turns in place by `angle`; positive is counter-clockwise.
     pub async fn turn(&mut self, angle: Angle) {
         let path = Turn::new(angle, &self.geometry);
-        self.drive(&path, &[Span::new(path.length())]).await;
+        self.drive_owned(&path, &[Span::new(path.length())]).await;
     }
 
     /// Drives through the waypoints of `route`, given in the field frame,
@@ -133,7 +151,7 @@ impl<D: StepperDriver, P: Profile> Drivetrain<D, P> {
     pub async fn follow(&mut self, route: &Route) {
         let path = RoutePath::new(self.pose, route, &self.geometry);
         let spans = path.spans(&self.profile);
-        self.drive(&path, &spans).await;
+        self.drive_owned(&path, &spans).await;
     }
 
     /// Releases both wheels' coils. The next move powers them again.
@@ -143,26 +161,89 @@ impl<D: StepperDriver, P: Profile> Drivetrain<D, P> {
         }
     }
 
-    /// Runs `path`, cut into `spans`, from rest to rest.
-    async fn drive(&mut self, path: &impl Path<2>, spans: &[Span]) {
+    /// Runs `path`, cut into `spans`, from rest to rest, with no commands.
+    async fn drive_owned(&mut self, path: &impl Path<2>, spans: &[Span]) {
+        self.drive(path, spans, None::<&CommandMutex<DriveCommand<P>>>)
+            .await;
+    }
+
+    /// Runs `path`, cut into `spans`, from rest to rest, reacting to the
+    /// events of `commands` between slices. Returns a goal that came while
+    /// the move was being aborted, to run next.
+    ///
+    /// A move starts paused while the drivetrain is held, as a goal that came
+    /// during an abort can be.
+    async fn drive<Po: Policy>(
+        &mut self,
+        path: &impl Path<2>,
+        spans: &[Span],
+        commands: Option<&CommandMutex<DriveCommand<P>, Po>>,
+    ) -> Option<(Seq, DriveCommand<P>)> {
         let pieces = plan_speeds(&self.profile, spans, Speed::ZERO, Speed::ZERO);
         let mut trajectory = Trajectory::new(self.profile.clone(), pieces, State::REST);
+        let mut held = commands.is_some_and(|c| matches!(c.status(), Status::Held(_)));
+        let mut aborted = false;
+        let mut next = None;
+        if held {
+            trajectory.stop();
+        }
         self.stepgen.rebase();
         let guard = HaltOnDrop(self);
         let this = &mut *guard.0;
         for wheel in &mut this.wheels {
             wheel.enable();
         }
-        while !trajectory.is_done() {
-            let state = trajectory.advance(SLICE);
-            this.stepgen
-                .feed(&mut this.wheels, path.axes(state.s), SLICE)
-                .await;
-            this.track();
+        loop {
+            let event = if !trajectory.is_done() {
+                let state = trajectory.advance(SLICE);
+                this.stepgen
+                    .feed(&mut this.wheels, path.axes(state.s), SLICE)
+                    .await;
+                this.track();
+                match commands {
+                    Some(commands) => match poll_once(commands.next()) {
+                        Poll::Ready(event) => event,
+                        Poll::Pending => continue,
+                    },
+                    None => continue,
+                }
+            } else {
+                let [left, right] = &mut this.wheels;
+                join(left.finish(), right.finish()).await;
+                match commands {
+                    // Paused at rest along the path: wait for what comes next.
+                    Some(commands) if held && !aborted => commands.next().await,
+                    _ => break,
+                }
+            };
+            // Holds are tracked through an abort too: the goal that replaces
+            // the move starts from them.
+            match event {
+                Event::Pause => {
+                    held = true;
+                    if !aborted {
+                        trajectory.stop();
+                    }
+                }
+                Event::Resume => {
+                    held = false;
+                    if !aborted {
+                        let state = trajectory.state();
+                        let rest = remaining(spans, state.s);
+                        let pieces = plan_speeds(&this.profile, &rest, state.v, Speed::ZERO);
+                        trajectory = Trajectory::new(this.profile.clone(), pieces, state);
+                    }
+                }
+                Event::Abort => {
+                    aborted = true;
+                    trajectory.stop();
+                }
+                // Only after an abort: a goal replacing this move.
+                Event::Run(seq, command) => next = Some((seq, command)),
+            }
         }
-        let [left, right] = &mut this.wheels;
-        join(left.finish(), right.finish()).await;
         core::mem::forget(guard);
+        next
     }
 
     /// Adds the steps the wheels were given since the last update to the
@@ -175,6 +256,148 @@ impl<D: StepperDriver, P: Profile> Drivetrain<D, P> {
         });
         self.pose = self.geometry.odometry(self.pose, left, right);
         self.counted = steps;
+    }
+}
+
+/// The part of `spans` after `s`.
+fn remaining(spans: &[Span], s: Length) -> Vec<Span, MAX_SPANS> {
+    let mut rest = Vec::new();
+    let mut start = Length::ZERO;
+    for span in spans {
+        let end = start + span.length;
+        if end > s {
+            let length = if start < s { end - s } else { span.length };
+            // Never full: there are no more spans than `spans` has.
+            let _ = rest.push(Span { length, ..*span });
+        }
+        start = end;
+    }
+    rest
+}
+
+/// What a commanded [`Drivetrain`] is told to do. `P` is its profile.
+///
+/// [`Writer`]s of a drivetrain's [`CommandMutex`] have a method for each
+/// command, such as [`forward`](Writer::forward).
+#[derive(Debug, Clone)]
+// There is no heap to box the route in; it travels inside the command.
+#[allow(clippy::large_enum_variant)]
+pub enum DriveCommand<P> {
+    /// A hold: decelerate along the path and pause, keeping the rest of the
+    /// move.
+    Stop,
+    /// A release: continue the paused move.
+    Start,
+    /// Decelerate along the path and drop the move.
+    Abort,
+    /// Drive straight; negative is backwards.
+    Forward(Length),
+    /// Turn in place; positive is counter-clockwise.
+    Turn(Angle),
+    /// Drive through waypoints given in the field frame.
+    Follow(Route),
+    /// Declare the robot to be at this pose. Like every goal, it replaces a
+    /// running move.
+    SetPose(Pose),
+    /// Move with this profile from the next move on. Like every goal, it
+    /// replaces a running move.
+    SetProfile(P),
+}
+
+impl<P> Command for DriveCommand<P> {
+    fn class(&self) -> Class {
+        match self {
+            Self::Stop => Class::Hold,
+            Self::Start => Class::Release,
+            Self::Abort => Class::Abort,
+            _ => Class::Goal,
+        }
+    }
+}
+
+impl<P, Po: Policy> Writer<'_, DriveCommand<P>, Po> {
+    /// Drives straight by `distance`, negative backwards, and waits for the
+    /// outcome.
+    pub async fn forward(self, distance: Length) -> Outcome {
+        self.call(DriveCommand::Forward(distance)).await
+    }
+
+    /// Drives straight backwards by `distance` and waits for the outcome.
+    pub async fn backward(self, distance: Length) -> Outcome {
+        self.forward(-distance).await
+    }
+
+    /// Turns in place by `angle`, positive counter-clockwise, and waits for
+    /// the outcome.
+    pub async fn turn(self, angle: Angle) -> Outcome {
+        self.call(DriveCommand::Turn(angle)).await
+    }
+
+    /// Drives through the waypoints of `route` and waits for the outcome.
+    pub async fn follow(self, route: Route) -> Outcome {
+        self.call(DriveCommand::Follow(route)).await
+    }
+
+    /// Holds the drivetrain: it decelerates and pauses until released.
+    pub fn stop(&self) {
+        self.send(DriveCommand::Stop);
+    }
+
+    /// Releases this writer's hold.
+    pub fn start(&self) {
+        self.send(DriveCommand::Start);
+    }
+
+    /// Decelerates and drops the move.
+    pub fn abort(&self) {
+        self.send(DriveCommand::Abort);
+    }
+}
+
+impl<D: StepperDriver, P: Profile, Po: Policy> Service<&CommandMutex<DriveCommand<P>, Po>>
+    for Drivetrain<D, P>
+{
+    async fn run(mut self, commands: &CommandMutex<DriveCommand<P>, Po>) -> ! {
+        let mut next = None;
+        loop {
+            let (seq, command) = match next.take() {
+                Some(goal) => goal,
+                None => match commands.next().await {
+                    Event::Run(seq, command) => (seq, command),
+                    // Holds, releases and aborts mean nothing between moves.
+                    _ => continue,
+                },
+            };
+            next = match command {
+                DriveCommand::Forward(distance) => {
+                    let path = Line(distance);
+                    let spans = [Span::new(Path::<2>::length(&path))];
+                    self.drive(&path, &spans, Some(commands)).await
+                }
+                DriveCommand::Turn(angle) => {
+                    let path = Turn::new(angle, &self.geometry);
+                    self.drive(&path, &[Span::new(path.length())], Some(commands))
+                        .await
+                }
+                DriveCommand::Follow(route) => {
+                    let path = RoutePath::new(self.pose, &route, &self.geometry);
+                    let spans = path.spans(&self.profile);
+                    self.drive(&path, &spans, Some(commands)).await
+                }
+                DriveCommand::SetPose(pose) => {
+                    self.set_pose(pose);
+                    None
+                }
+                DriveCommand::SetProfile(profile) => {
+                    self.set_profile(profile);
+                    None
+                }
+                // Never goals.
+                DriveCommand::Stop | DriveCommand::Start | DriveCommand::Abort => None,
+            };
+            // Does nothing for a move that was aborted meanwhile.
+            commands.done(seq);
+        }
     }
 }
 
@@ -300,5 +523,191 @@ mod tests {
         // A move that runs to its end halts nothing.
         block_on(drive.forward(100.mm()));
         assert_eq!(halts.get(), 2);
+    }
+
+    /// Takes every word at once and keeps the net steps it was given.
+    struct Counts(std::rc::Rc<core::cell::Cell<i32>>);
+
+    impl StepperDriver for Counts {
+        const TICK_HZ: u32 = 1_000_000;
+        fn set_enabled(&mut self, _on: bool) {}
+        fn free(&mut self) -> usize {
+            usize::MAX
+        }
+        async fn push(&mut self, words: &[StepWord]) {
+            for w in words {
+                self.0.set(self.0.get() + if w.forward() { 1 } else { -1 });
+            }
+        }
+        async fn finish(&mut self) {}
+        fn halt(&mut self) -> u32 {
+            0
+        }
+    }
+
+    type Steps = [std::rc::Rc<core::cell::Cell<i32>>; 2];
+
+    fn counted() -> (Drivetrain<Counts, Trapezoid>, Steps) {
+        let steps: Steps = Default::default();
+        let wheel = |k: usize| Stepper::new(Counts(std::rc::Rc::clone(&steps[k])), WHEEL);
+        let drive = Drivetrain::new(wheel(0), wheel(1), geometry(), profile());
+        (drive, steps)
+    }
+
+    fn net(steps: &Steps) -> [i32; 2] {
+        steps.each_ref().map(|s| s.get())
+    }
+
+    fn route() -> Route {
+        Route::from_slice(&[
+            Waypoint::with_slope(300.mm(), 0.mm(), 0.deg()),
+            Waypoint::with_slope(600.mm(), 300.mm(), 90.deg()),
+            Waypoint::at(600.mm(), 600.mm()),
+        ])
+        .unwrap()
+    }
+
+    /// Runs `drive` as a service next to `strategy` until the strategy ends.
+    fn serve<T>(
+        drive: Drivetrain<Counts, Trapezoid>,
+        commands: &CommandMutex<DriveCommand<Trapezoid>>,
+        strategy: impl core::future::Future<Output = T>,
+    ) -> T {
+        use embassy_futures::select::{Either, select};
+        match block_on(select(drive.run(commands), strategy)) {
+            Either::First(never) => never,
+            Either::Second(out) => out,
+        }
+    }
+
+    /// Lets a served drivetrain run `n` slices.
+    async fn slices(n: usize) {
+        for _ in 0..n {
+            embassy_futures::yield_now().await;
+        }
+    }
+
+    /// The wheel steps of the whole route, driven without a stop.
+    fn whole_route() -> [i32; 2] {
+        let (mut owned, steps) = counted();
+        block_on(owned.follow(&route()));
+        net(&steps)
+    }
+
+    #[test]
+    fn a_hold_pauses_a_route_and_a_release_finishes_it() {
+        use crate::command::WriterId;
+        use crate::command::policy::PerWriterHold;
+        use embassy_futures::join::join;
+
+        let whole = whole_route();
+        let (drive, steps) = counted();
+        let commands = CommandMutex::new(PerWriterHold::new());
+        let strategy = commands.writer(WriterId::new(0));
+        let sensor = commands.writer(WriterId::new(1));
+        let outcome = serve(drive, &commands, async {
+            let (outcome, ()) = join(strategy.follow(route()), async {
+                slices(300).await;
+                sensor.stop();
+                // Long enough to decelerate; then nothing moves.
+                slices(1000).await;
+                let paused = net(&steps);
+                slices(100).await;
+                assert_eq!(net(&steps), paused);
+                assert_ne!(paused, whole);
+                // The strategy cannot release the sensor's hold.
+                strategy.start();
+                slices(100).await;
+                assert_eq!(net(&steps), paused);
+                sensor.start();
+            })
+            .await;
+            outcome
+        });
+        assert_eq!(outcome, Outcome::Completed);
+        assert_eq!(net(&steps), whole);
+    }
+
+    #[test]
+    fn a_new_goal_replaces_a_move_after_it_stops() {
+        use crate::command::WriterId;
+        use crate::command::policy::PerWriterHold;
+        use embassy_futures::join::join;
+
+        let (drive, steps) = counted();
+        let commands = CommandMutex::new(PerWriterHold::new());
+        let strategy = commands.writer(WriterId::new(0));
+        let outcomes = serve(drive, &commands, async {
+            join(strategy.forward(1.m()), async {
+                slices(300).await;
+                strategy.forward(100.mm()).await
+            })
+            .await
+        });
+        assert_eq!(outcomes, (Outcome::Replaced, Outcome::Completed));
+        // 1 m would be 2274 steps: the first move stopped short, then 227
+        // steps of the second followed.
+        let [left, right] = net(&steps);
+        assert_eq!(left, right);
+        assert!(227 < left && left < 2274, "{left}");
+    }
+
+    #[test]
+    fn a_release_while_braking_still_finishes_the_route() {
+        use crate::command::WriterId;
+        use crate::command::policy::PerWriterHold;
+        use embassy_futures::join::join;
+
+        let whole = whole_route();
+        let (drive, steps) = counted();
+        let commands = CommandMutex::new(PerWriterHold::new());
+        let strategy = commands.writer(WriterId::new(0));
+        let sensor = commands.writer(WriterId::new(1));
+        let (outcome, ()) = serve(drive, &commands, async {
+            join(strategy.follow(route()), async {
+                slices(300).await;
+                sensor.stop();
+                // Braking from 360 mm/s takes 300 ms: still moving.
+                slices(50).await;
+                sensor.start();
+            })
+            .await
+        });
+        assert_eq!(outcome, Outcome::Completed);
+        assert_eq!(net(&steps), whole);
+    }
+
+    #[test]
+    fn a_hold_while_braking_for_a_new_goal_keeps_it_waiting() {
+        use crate::command::WriterId;
+        use crate::command::policy::PerWriterHold;
+        use embassy_futures::join::join;
+
+        let (drive, steps) = counted();
+        let commands = CommandMutex::new(PerWriterHold::new());
+        let strategy = commands.writer(WriterId::new(0));
+        let sensor = commands.writer(WriterId::new(1));
+        let (first, (second, held)) = serve(drive, &commands, async {
+            join(strategy.forward(1.m()), async {
+                slices(300).await;
+                // The new goal arrives first, then the hold while braking.
+                join(strategy.forward(100.mm()), async {
+                    slices(10).await;
+                    sensor.stop();
+                    // Long enough to stop and to have run the new goal.
+                    slices(1000).await;
+                    let held = net(&steps);
+                    sensor.start();
+                    held
+                })
+                .await
+            })
+            .await
+        });
+        assert_eq!((first, second), (Outcome::Replaced, Outcome::Completed));
+        // The 100 mm, 227 or 228 steps by the carried remainder, came only
+        // after the release.
+        let moved = net(&steps)[0] - held[0];
+        assert!((227..=228).contains(&moved), "{moved}");
     }
 }

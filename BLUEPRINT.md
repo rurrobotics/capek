@@ -378,13 +378,14 @@ Commanded components, sensors and the link each implement `Service`, the body
 of their task: a loop that never ends.
 
 ```rust
-pub trait Service {
-    type Topics;                                   // what it reads and writes, such as its CommandMutex
-    async fn run(self, topics: Self::Topics) -> !;
+pub trait Service<T> {                             // T: what it reads and writes, such as its CommandMutex
+    async fn run(self, topics: T) -> !;
 }
 ```
 
-Embassy tasks cannot be generic, so the macro writes one concrete task per
+The topics are a type parameter rather than an associated type, so one
+implementation covers a command mutex with any policy. Embassy tasks cannot be
+generic, so the macro writes one concrete task per
 service, which only calls `run`. Owned components are not services: the
 strategy calls them directly.
 
@@ -486,7 +487,7 @@ writer replacing its own goal keeps what it owns.
 ### Drivetrain commands
 
 ```rust
-pub enum DriveCommand {
+pub enum DriveCommand<P> {                      // P: the drivetrain's profile
     Stop,                   // Hold: decelerate and pause, keep the remaining path
     Start,                  // Release: continue the paused move from rest
     Abort,                  // decelerate and drop the move
@@ -494,12 +495,14 @@ pub enum DriveCommand {
     Turn(Angle),            // in place, positive is counter-clockwise
     Follow(Route),          // waypoints with optional slopes
     SetPose(Pose),          // define the field frame for routes
-    SetProfile(DriveProfile),
+    SetProfile(P),          // move with this profile from the next move on
 }
 ```
 
 The strategy handle wraps these in methods: `forward`, `backward`, `turn`,
-`follow`, `stop`, `start`, `abort`; `backward(d)` sends `Forward(-d)`. An owned
+`follow`, `stop`, `start`, `abort`; `backward(d)` sends `Forward(-d)`.
+`SetPose` and `SetProfile` are goals like the moves, so each replaces a running
+move. A goal that replaces a move runs once the robot has stopped. An owned
 `Drivetrain` has the motion methods directly, and dropping one halts both
 wheels. Other components get their own enums, for example
 `GripperCommand { Open, Close, Angle(Angle) }` and
@@ -1105,7 +1108,7 @@ as work progresses.
 - [x] `feat(core): add Service trait`
 - [x] `feat(core): feed steppers slice by slice`
 - [x] `feat(core): add owned drivetrain`
-- [ ] `feat(core): make the drivetrain commandable`
+- [x] `feat(core): make the drivetrain commandable`
 - [ ] `feat(core): add gripper component`
 - [ ] `feat(core): add linear axis component`
 - [ ] `feat(core): add proximity sensor`
@@ -1213,6 +1216,9 @@ back after the next reset.
   once the step strategies land in M3.
 - A 1 MHz tick gives a 31-bit delay range of about 35 minutes per step.
 - `Precomputed` needs `max_steps × 4 bytes × axes` of RAM and is opt-in.
+- A commanded drivetrain's pose stays inside its task. How the strategy reads
+  it, for example from a `Watch` the drivetrain publishes to, is to be settled
+  with the topics in M4.
 - A possible way for `Buffered` and `Precomputed` to change the motion is to
   edit words in place instead of taking them back. A DMA channel reads each
   word from RAM only when the PIO FIFO has room, so a word overwritten before

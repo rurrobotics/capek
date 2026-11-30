@@ -256,6 +256,45 @@ impl<P: Profile> Trajectory<P> {
     pub fn state(&self) -> State {
         self.state
     }
+
+    /// Replaces the rest of the trajectory with the shortest stop the profile
+    /// allows from the state reached, scaled like the piece it is on.
+    ///
+    /// ```
+    /// use capek_core::motion::planner::{plan_speeds, Span, Trajectory};
+    /// use capek_core::motion::profile::{State, Trapezoid};
+    /// use capek_core::units::UnitExt;
+    /// use core::time::Duration;
+    ///
+    /// let profile = Trapezoid { max_speed: 400.mm_per_s(), accel: 1200.mm_per_s2() };
+    /// let pieces = plan_speeds(&profile, &[Span::new(1.m())], 0.mm_per_s(), 0.mm_per_s());
+    /// let mut trajectory = Trajectory::new(profile, pieces, State::REST);
+    /// let dt = Duration::from_millis(1);
+    /// for _ in 0..500 {
+    ///     trajectory.advance(dt);
+    /// }
+    /// // At 400 mm/s, braking at 1200 mm/s² takes 1/3 s and 66.7 mm.
+    /// let braking_from = trajectory.state().s;
+    /// trajectory.stop();
+    /// while !trajectory.is_done() {
+    ///     trajectory.advance(dt);
+    /// }
+    /// let state = trajectory.state();
+    /// assert_eq!(state.v, 0.mm_per_s());
+    /// assert!((state.s - braking_from - 66.67.mm()).abs() < 0.1.mm());
+    /// ```
+    pub fn stop(&mut self) {
+        let piece = if self.plan.is_some() {
+            self.next.checked_sub(1)
+        } else {
+            Some(self.next)
+        };
+        let scale = piece
+            .and_then(|i| self.pieces.get(i))
+            .map_or(1.0, |piece| piece.scale);
+        self.plan = Some(self.profile.scaled(scale).stop(self.state));
+        self.next = self.pieces.len();
+    }
 }
 
 fn min(a: Speed, b: Speed) -> Speed {
