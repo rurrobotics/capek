@@ -272,7 +272,7 @@ capek::robot! {
     sensors {
         proximity: Proximity {
             sensor: Hcsr04 { trig: PIN_21, echo: PIN_19 },
-            filter: Ema::new(0.2),
+            filter: Ema = Ema::new(0.2),
             on: {
                 Below(60.mm()) => drive.send(DriveCommand::Stop),
                 Above(80.mm()) => drive.send(DriveCommand::Start),

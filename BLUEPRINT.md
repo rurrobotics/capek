@@ -320,7 +320,7 @@ component's generic parameters.
 ```rust
 proximity: Proximity { period: 60.ms(), sensor: Hcsr04 { trig: PIN_21, echo: PIN_19 } },
 gripper:   Gripper   { open: 50.deg(),  servo:  Servo  { driver: PwmServo { pin: PIN_15 } } },
-extension: LinearAxis { stepper: Stepper { .. }, home: Button { pin: PIN_8, pull: Up } },
+extension: LinearAxis { stepper: Stepper { .. }, home: Button { pin: PIN_8, pull: Pull::Up } },
 ```
 
 A part is either another core component, such as the `Hcsr04` in a
@@ -593,7 +593,7 @@ pub enum Trigger<Q> { Below(Q), Above(Q), Changed, Error, Every }
 ```rust
 proximity: Proximity {
     sensor: Hcsr04 { trig: PIN_21, echo: PIN_19 },
-    filter: Ema::new(0.2),
+    filter: Ema = Ema::new(0.2),
     period: 60.ms(),
     on: {
         Below(60.mm()) => drive.send(DriveCommand::Stop),
@@ -1029,15 +1029,15 @@ capek::robot! {
                 steps_per_rev: 400,
                 driver: StepDir { step: PIN_17, dir: PIN_18, en: PIN_13 },
             },
-            home: Button { pin: PIN_8, pull: Up },
+            home: Button { pin: PIN_8, pull: Pull::Up },
         },
-        starter: Button { pin: PIN_16, pull: Up, debounce: 20.ms() },   // the starter cord
+        starter: Button { pin: PIN_16, pull: Pull::Up, debounce: 20.ms() },   // the starter cord
     }
 
     sensors {
         proximity: Proximity {
             sensor: Hcsr04 { trig: PIN_21, echo: PIN_19 },
-            filter: Ema::new(0.2),
+            filter: Ema = Ema::new(0.2),
             period: 60.ms(),
             on: {
                 Below(60.mm()) => drive.send(DriveCommand::Stop),
@@ -1182,10 +1182,12 @@ output for a full block, and the macro is built to match it.
   setup, builds every driver, spawns the tasks and returns the robot. The
   context is dropped at its end: a PIO block keeps running while a driver
   holds one of its state machines.
-- One task per sensor, per commanded component and for the link. The task
-  takes its drivers, built in `init` where the context lives, builds its
-  component around them and calls `Service::run`. Rust infers the
-  component's type inside the task, so only driver types are named.
+- The type of every block as a type alias, resolved against `capek::Ctx`
+  from the fields whose types are known: peripherals, nested blocks and
+  fields written as `Type = expr`.
+- One task per sensor, per commanded component and for the link. Every part
+  is built in `init`, where the context lives, and the task takes its
+  finished component, of its resolved type, and calls `Service::run`.
 - Each `on` callback as a closure over the sensor's writer, wrapped so it
   returns `()`.
 - The robot struct: owned components as direct fields, a `Writer` for each
@@ -1395,7 +1397,7 @@ as work progresses.
 - [x] `feat(core): make components, profiles and strategies blocks`
 - [x] `feat(rp): make the stepper drivers blocks`
 - [x] `feat(rp): add the setup macro in capek-rp-macros`
-- [ ] `docs(examples): build the expansion with blocks and the setup macro`
+- [x] `docs(examples): build the expansion with blocks and the setup macro`
 - [ ] `feat(macros): parse robot! blocks`
 - [ ] `feat(macros): generate topics, tasks and init`
 - [ ] `feat(macros): generate writers and trigger callbacks`
