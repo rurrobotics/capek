@@ -37,6 +37,7 @@
 //! assert!((pose.heading - 90.deg()).abs() < 0.5.deg());
 //! ```
 
+use crate::block::Commanded;
 use crate::command::policy::Policy;
 use crate::command::{Class, Command, CommandMutex, Event, Outcome, Seq, Status, Writer};
 use crate::components::Stepper;
@@ -406,6 +407,10 @@ impl<P, Po: Policy> Writer<'_, DriveCommand<P>, Po> {
     pub fn abort(&self) {
         self.send(DriveCommand::Abort);
     }
+}
+
+impl<D: StepperDriver, P: Profile, S: StepStrategy<2>> Commanded for Drivetrain<D, P, S> {
+    type Command = DriveCommand<P>;
 }
 
 impl<D, P, S, Po> Service<&CommandMutex<DriveCommand<P>, Po>> for Drivetrain<D, P, S>

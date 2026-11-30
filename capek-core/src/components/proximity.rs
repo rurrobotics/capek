@@ -44,6 +44,7 @@
 //! ```
 
 use super::DistanceSensor;
+use crate::block::Sensor;
 use crate::filter::Filter;
 use crate::service::Service;
 use crate::trigger::{Trigger, Watcher};
@@ -84,6 +85,10 @@ impl<S: DistanceSensor, F: Filter, T: DelayNs> Proximity<S, F, T> {
             delay,
         }
     }
+}
+
+impl<S: DistanceSensor, F: Filter, T: DelayNs> Sensor for Proximity<S, F, T> {
+    type Value = Length;
 }
 
 impl<S, F, T, const N: usize> Service<[(Trigger<Length>, &dyn Fn()); N]> for Proximity<S, F, T>

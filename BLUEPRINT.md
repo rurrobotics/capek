@@ -1351,7 +1351,7 @@ as work progresses.
 - [x] `docs(examples): add hand-written expansion of a robot! block`
 - [x] `feat(core): add Ctx traits`
 - [x] `feat(rp): implement the Ctx traits for RpCtx`
-- [ ] `feat(core): add Resolve, Commanded and Sensor traits`
+- [x] `feat(core): add Resolve, Commanded and Sensor traits`
 - [ ] `feat(macros): add #[capek::block]`
 - [ ] `feat(core): make components, profiles and strategies blocks`
 - [ ] `feat(rp): make the stepper drivers blocks`
