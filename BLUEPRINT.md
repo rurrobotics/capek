@@ -1067,6 +1067,12 @@ Driver fields go in the `driver:` block, component fields beside it, as
 described in [Configuring a component and its parts](#configuring-a-component-and-its-parts).
 Defaults fill in whatever is not listed.
 
+A command mutex is `drive: DriveCommand`, with `PerWriterHold`, or
+`drive: DriveCommand { policy: LastWins }`, which builds its policy with
+`LastWins::new()`; `policy: Priority = expr` gives any other value. An
+all-caps identifier is a peripheral, so a constant of your own is written by
+a longer path, such as `self::SPEED`.
+
 `commands: <name>` refers to a mutex from the `commands` block and makes the
 component a commanded one. Inside an `on` block, a mutex name refers to a
 writer with its own identity.
@@ -1398,7 +1404,7 @@ as work progresses.
 - [x] `feat(rp): make the stepper drivers blocks`
 - [x] `feat(rp): add the setup macro in capek-rp-macros`
 - [x] `docs(examples): build the expansion with blocks and the setup macro`
-- [ ] `feat(macros): parse robot! blocks`
+- [x] `feat(macros): parse robot! blocks`
 - [ ] `feat(macros): generate topics, tasks and init`
 - [ ] `feat(macros): generate writers and trigger callbacks`
 - [ ] `feat(macros): add #[capek::main]`

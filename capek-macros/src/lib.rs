@@ -8,6 +8,7 @@
 use proc_macro::TokenStream;
 
 mod block;
+mod robot;
 
 /// Makes a type usable as a block in `robot!`.
 ///
@@ -109,6 +110,20 @@ mod block;
 #[proc_macro_attribute]
 pub fn block(attr: TokenStream, item: TokenStream) -> TokenStream {
     block::expand(attr.into(), item.into())
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Declares a robot: its command mutexes, components, sensors and the
+/// peripherals and interrupts handed to user code, as described in the
+/// BLUEPRINT's `robot!` section.
+///
+/// It reads only the block's shape: a `Type { .. }` value is a block, an
+/// all-caps identifier anywhere in a value is a peripheral, `Type = expr` is
+/// an expression with its type, and anything else is an expression.
+#[proc_macro]
+pub fn robot(input: TokenStream) -> TokenStream {
+    robot::expand(input.into())
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }
