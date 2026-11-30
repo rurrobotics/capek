@@ -230,6 +230,7 @@ pub trait Platform {
     type PulseTimer: PulseTimer;
     type Input: InputPin + Wait;
     type Output: OutputPin;
+    type Delay: DelayNs;                           // embedded-hal-async, for waiting on board time
     type UsbSerial: Transport;
 }
 ```
@@ -250,6 +251,7 @@ pub type Selected = capek_rp::Rp;
 type P = Selected;
 pub type StepDir  = <P as Platform>::StepDir;
 pub type FourWire = <P as Platform>::FourWire;
+pub type Delay    = <P as Platform>::Delay;
 
 pub type Stepper<D = StepDir>                  = capek_core::Stepper<D>;
 pub type Servo<D = <P as Platform>::Servo>     = capek_core::Servo<D>;

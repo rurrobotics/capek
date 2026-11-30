@@ -12,6 +12,7 @@
 
 use crate::driver::{PulseTimer, ServoDriver, StepperDriver};
 use embedded_hal::digital::{InputPin, OutputPin};
+use embedded_hal_async::delay::DelayNs;
 use embedded_hal_async::digital::Wait;
 
 /// The drivers a platform supplies.
@@ -22,6 +23,7 @@ use embedded_hal_async::digital::Wait;
 /// use core::convert::Infallible;
 /// use core::time::Duration;
 /// use embedded_hal::digital::{ErrorType, InputPin, OutputPin};
+/// use embedded_hal_async::delay::DelayNs;
 /// use embedded_hal_async::digital::Wait;
 ///
 /// /// A platform for host tests, whose drivers do nothing.
@@ -66,6 +68,11 @@ use embedded_hal_async::digital::Wait;
 ///     async fn wait_for_any_edge(&mut self) -> Result<(), Infallible> { Ok(()) }
 /// }
 ///
+/// struct NoDelay;
+/// impl DelayNs for NoDelay {
+///     async fn delay_ns(&mut self, _ns: u32) {}
+/// }
+///
 /// impl Platform for Host {
 ///     type StepDir = Steps;
 ///     type FourWire = Steps;
@@ -73,6 +80,7 @@ use embedded_hal_async::digital::Wait;
 ///     type PulseTimer = Echo;
 ///     type Input = Pin;
 ///     type Output = Pin;
+///     type Delay = NoDelay;
 /// }
 ///
 /// fn tick_rate<P: Platform>() -> u32 {
@@ -93,4 +101,7 @@ pub trait Platform {
     type Input: InputPin + Wait;
     /// Digital output.
     type Output: OutputPin;
+    /// Waits on the board's clock, such as a sensor's period between
+    /// readings.
+    type Delay: DelayNs;
 }

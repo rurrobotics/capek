@@ -48,4 +48,5 @@ impl capek_core::platform::Platform for Rp {
     type PulseTimer = PulseTimer<'static>;
     type Input = Input<'static>;
     type Output = Output<'static>;
+    type Delay = embassy_time::Delay;
 }

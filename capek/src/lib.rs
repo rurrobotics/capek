@@ -35,6 +35,9 @@ pub type StepDir = <Selected as Platform>::StepDir;
 /// Stepper driver for four coil pins on the selected platform.
 pub type FourWire = <Selected as Platform>::FourWire;
 
+/// Waits on the selected platform's clock.
+pub type Delay = <Selected as Platform>::Delay;
+
 /// A stepper, on [`StepDir`] unless another driver is named, such as
 /// `Stepper<FourWire>`.
 pub type Stepper<D = StepDir> = capek_core::Stepper<D>;
