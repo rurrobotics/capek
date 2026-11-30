@@ -45,8 +45,9 @@ pub type Stepper<D = StepDir> = capek_core::Stepper<D>;
 /// A servo, on the selected platform's servo driver unless another is named.
 pub type Servo<D = <Selected as Platform>::Servo> = capek_core::Servo<D>;
 
-/// A button or switch on the selected platform's input pin.
-pub type Button = capek_core::Button<<Selected as Platform>::Input>;
+/// A button or switch on the selected platform's input pin, debouncing with
+/// the platform's [`Delay`] when its config asks to.
+pub type Button = capek_core::Button<<Selected as Platform>::Input, Delay>;
 
 /// A digital output on the selected platform's output pin.
 pub type Output = capek_core::Output<<Selected as Platform>::Output>;

@@ -120,6 +120,14 @@ impl Wait for MockPin {
     }
 }
 
+/// Returns from every delay at once.
+#[derive(Debug, Default)]
+pub struct NoDelay;
+
+impl embedded_hal_async::delay::DelayNs for NoDelay {
+    async fn delay_ns(&mut self, _ns: u32) {}
+}
+
 /// Answers every measurement with `echo` and records what it was asked for.
 #[derive(Debug)]
 pub struct MockPulseTimer {

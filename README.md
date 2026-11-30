@@ -70,7 +70,7 @@ flowchart TB
 
     subgraph core_crate["capek-core: no chip HAL, tested on the host"]
         comps["components<br/>Stepper, Servo, Button, Output, Hcsr04,<br/>Drivetrain, Proximity"]
-        later["Gripper, Starter"]
+        later["Gripper"]
         motion["motion<br/>profiles, paths, waypoint routes,<br/>speed planner, StepGen"]
         support["units, filters, PID, triggers"]
         traits["driver traits<br/>StepperDriver, ServoDriver, PulseTimer,<br/>embedded-hal pins"]
