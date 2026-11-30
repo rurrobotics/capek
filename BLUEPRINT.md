@@ -795,17 +795,60 @@ plain code and is tested on the host.
 
 ### Step strategies
 
-A step strategy decides when `StepGen` runs relative to the hardware.
+A step strategy decides when `StepGen` runs relative to the hardware, and how
+its words reach the drivers.
 
 | Strategy | Generates | When a command changes the motion | Reaction time | Memory |
 |---|---|---|---|---|
-| `Buffered { horizon }` (default, about 20 ms) | up to `horizon` ahead, into a ring per axis | discards the unsent words, rewinds `StepGen` to the last sent word and replans | one DMA chunk in flight | one ring per axis |
-| `Realtime` | only when the driver's queue has room | replans immediately | the queue depth, at most 8 words on RP | none |
-| `Precomputed { max_steps }` | the whole move before motion starts | discards the rest of the table and plans the stop or remainder on the spot | one DMA chunk in flight | `max_steps` words per axis |
+| `Realtime` (default for now) | one slice at a time, when the drivers' queues have room | replans from the last slice fed; nothing is taken back | the queue depth, at most 8 words on RP, plus one slice | none |
+| `Buffered { horizon }` (about 20 ms) | batches of half the horizon: one is sent while the next is generated | takes back the undelivered words, rewinds `StepGen` to the slice they started in and replans from there | the queue depth plus the rest of one slice | two batches and their checkpoints |
+| `Precomputed`, a preset of `Buffered` | the whole move, if it fits one batch, before motion starts | as `Buffered`, with a checkpoint every 10 ms | the queue depth plus up to 10 ms | two batches of `WORDS` words per axis |
 
-`Realtime` is the only one so far. `StepGen::feed(steppers, axes, dt)` runs
-one slice and queues its words on the steppers, returning once every word is
-queued.
+Raw ninja-style tables replay through `Stepper::push`, without pausing.
+
+#### The `StepStrategy` trait
+
+The drivetrain keeps planning: the trajectory, the path and what each command
+does to the move. The strategy runs the slices and decides when they are
+generated and how their words reach the drivers. On a command it stops and
+tells the drivetrain the motion state to replan from: the state at the end of
+the last slice whose words will all run.
+
+```rust
+pub struct Slice<const N: usize> { pub state: State, pub axes: [Length; N] }
+
+pub enum Stopped<E> {
+    Done,                                          // the source ran out and every word is queued
+    Interrupted(E, State),                         // the event, and the state to replan from
+}
+
+pub trait StepStrategy<const N: usize> {
+    async fn run<D: StepperDriver, E>(
+        &mut self,
+        stepgen: &mut StepGen<N>,
+        steppers: &mut [Stepper<D>; N],
+        next: impl FnMut() -> Option<Slice<N>>,    // advances the trajectory by one slice
+        interrupt: impl Future<Output = E>,        // commands.next(), or pending() when owned
+    ) -> Stopped<E>;
+}
+```
+
+- `Drivetrain<D, P, S: StepStrategy<2> = Realtime>`; the `strategy:` field of
+  `robot!` sets `S`.
+- `drive` becomes a loop around `run`. On `Interrupted`, it drops the
+  trajectory, which has run ahead, and plans from the returned state as it
+  does today: the shortest stop for a hold or an abort, the rest of the path
+  for a release. The wait while paused at rest stays in the drivetrain.
+- A strategy that takes words back rewinds `StepGen` itself, so the
+  drivetrain never sees checkpoints.
+- The pose is updated after each `run` and after a halt, not every slice. A
+  route starts from the pose at rest, and nothing reads the pose while a move
+  runs: an owned drivetrain is borrowed, a commanded one has no topic yet.
+
+#### `Realtime`
+
+`StepGen::feed(steppers, axes, dt)` runs one slice and queues its words on
+the steppers, returning once every word is queued.
 
 - A move fed slice by slice runs ahead of the motors only by what the
   drivers' queues hold. A stop or a new plan starts from the state of the last
@@ -816,15 +859,68 @@ queued.
   step that would otherwise never wait.
 - A slice holds at most `SLICE_WORDS`, 64, steps per axis. A faster axis needs
   a shorter slice.
+- As a strategy it polls `interrupt` between slices and returns the state of
+  the last slice fed.
 
-`Buffered` and `Precomputed` come at the end of M3. Both take back words
-already handed to a driver: they drop the push, and
-`StepperDriver::take_undelivered` reports the words that never reached the
-queue, without halting. Both also need checkpoints to rewind `StepGen` to. On
-RP, a four-wire driver waits for its queued words before the next push after
-a dropped one, to take its phase from the coils.
+The task has to come back within the queue depth of the fastest axis, 8 steps
+on RP, or steps come late. `Buffered` exists for when other tasks cannot
+guarantee that.
 
-Raw ninja-style tables replay through `Stepper::push`, without pausing.
+#### `Buffered`
+
+`Buffered<const WORDS: usize = 64, const CHECKPOINTS: usize = 16> { horizon }`
+keeps two batches, A and B. Each holds up to `WORDS` words per axis and up to
+`CHECKPOINTS` checkpoints.
+
+1. Generate batch A: run slices from `next` until the batch covers half the
+   horizon, or until the next slice or checkpoint would not fit. A slice that
+   does not fit starts the next batch, so slices are never split.
+2. Start sending A: one push per axis, joined and pinned, so the DMA feeds
+   every FIFO from RAM while the CPU is free.
+3. Generate batch B while A is sent.
+4. Wait on `select(&mut push_a, &mut interrupt)`.
+   - The push ends: B becomes A, and the loop goes back to step 2. When the
+     source is spent and nothing is left to send, `run` returns `Done`.
+   - The interrupt fires: see below.
+
+A checkpoint is taken at the start of every slice in a batch and at its end:
+the motion state, a copy of `StepGen`, and the words each axis has in the
+batch so far. That is about 60 bytes with two axes.
+
+When the interrupt fires:
+
+1. Drop the push. Its DMA stops; the words already in the FIFOs still run.
+2. Each axis's `Stepper::take_undelivered` says how many of its batch words
+   never reached the queue, so each axis knows how many it delivered.
+3. Find the first checkpoint at or after the delivered words on every axis.
+4. Push, to completion, each axis's words from its delivered count up to that
+   checkpoint. They are still in batch A.
+5. Restore `StepGen` from the checkpoint, drop batch B, and return
+   `Interrupted` with the checkpoint's state.
+
+Generating a batch must take less CPU time than sending one lasts. Other tasks
+may then hold the executor for up to half the horizon without a step coming
+late. On RP, a four-wire driver waits for its queued words before the next
+push after a dropped one, to take its phase from the coils, which makes a
+short pause at each interruption.
+
+#### `Precomputed`
+
+`Precomputed` is `Buffered` with an unlimited horizon and a checkpoint only
+every 10 ms, so a batch holds as much of the move as `WORDS` allows and the
+checkpoints stay few. A move that fits one batch is generated whole before
+motion starts and costs no CPU while it runs, as in ninja. A longer one
+continues batch by batch, like `Buffered`. A stop is generated when the
+interrupt comes, so the motion may pause while it is computed if the queues
+run dry first.
+
+Decisions to review:
+
+- `Precomputed` as a preset of `Buffered` rather than its own type: one
+  implementation, at the cost of a second batch it may never use.
+- The default sizes: 64 words and 16 checkpoints cover a 20 ms horizon at up
+  to 6400 steps per second per axis, in about 3 KB with two axes.
+- Updating the pose only between runs.
 
 ### Hardware side on RP
 
@@ -1121,8 +1217,9 @@ as work progresses.
 - [x] `feat(core): add proximity sensor`
 - [x] `feat(core): add optional button debouncing`
 - [x] `feat(core): report undelivered step words without halting`
+- [ ] `feat(core): add the StepStrategy trait with Realtime`
 - [ ] `feat(core): add Buffered step strategy`
-- [ ] `feat(core): add Precomputed step strategy`
+- [ ] `feat(core): add Precomputed preset of Buffered`
 
 ### M4: Macros
 
