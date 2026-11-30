@@ -120,7 +120,8 @@ capek-core/src/
 │   ├── stepgen.rs    StepGen
 │   ├── strategy.rs   StepStrategy: Buffered, Realtime, Precomputed
 │   └── table.rs      raw StepWord replay
-├── build.rs          Build, Ctx, Module
+├── build.rs          Build, Ctx: constructing parts from robot! blocks
+├── service.rs        Service: a part that runs as its own task
 ├── components/
 │   ├── stepper.rs    Stepper<D: StepperDriver>
 │   ├── servo.rs      Servo<D: ServoDriver>
@@ -236,7 +237,7 @@ pub trait Platform {
 
 A platform crate that leaves something out fails to compile in its own crate,
 so the contract is checked rather than hoped for. `Ctx` and `UsbSerial` join
-the trait together with their own traits, in M3 and M5.
+the trait together with their own traits, in M4 and M5.
 
 ### Selecting a platform
 
@@ -373,6 +374,20 @@ link can all control them without sharing ownership.
 
 **Sensors** run as tasks. They publish their latest value and fire
 [trigger callbacks](#sensors-and-triggers).
+
+Commanded components, sensors and the link each implement `Service`, the body
+of their task: a loop that never ends.
+
+```rust
+pub trait Service {
+    type Topics;                                   // what it reads and writes, such as its CommandMutex
+    async fn run(self, topics: Self::Topics) -> !;
+}
+```
+
+Embassy tasks cannot be generic, so the macro writes one concrete task per
+service, which only calls `run`. Owned components are not services: the
+strategy calls them directly.
 
 ```rust
 #[capek::main]
@@ -884,7 +899,8 @@ writer with its own identity.
 - Interrupt bindings for exactly the peripherals in use, through the selected
   platform.
 - One task per sensor, per commanded component and for the link. Each task
-  takes the peripherals it needs and builds its part inside.
+  takes the peripherals it needs, builds its part inside and calls the part's
+  `Service::run`.
 - The robot struct: owned components as direct fields, `Writer` handles for
   commanded components, sensor endpoints. Field types are the facade aliases,
   such as `Drivetrain` or `Gripper`, so they are always nameable.
@@ -985,9 +1001,9 @@ panics before that point rolls back on the next reset.
 | Use your own stepper or servo driver | Implement `StepperDriver` or `ServoDriver` and `Build`, then write `driver: YourDriver { .. }` in `robot!`. |
 | Use your own profile, path or filter | Implement `Profile` and `Plan`, `Path<N>`, or `Filter`. |
 | Write your own component | A struct generic over driver traits or other components, implementing `Build`. |
-| Make a component commandable | Define a command enum that implements `Command`, and implement `Module` reading from a `CommandMutex`. |
+| Make a component commandable | Define a command enum that implements `Command`, and implement `Service` reading from a `CommandMutex`. |
 | Change arbitration | Implement `Policy` and set `policy: YourPolicy` on the mutex. |
-| React to sensor events | Use callbacks in `on`, or implement `Module` and publish your own topics. |
+| React to sensor events | Use callbacks in `on`, or implement `Service` and publish your own topics. |
 | Skip the macro | Write the topics, tasks and `init` by hand. |
 | Add a platform | Create a crate with drivers and an `impl Platform`, then add one feature and one `cfg` line to `capek`. |
 
@@ -1068,7 +1084,7 @@ as work progresses.
 
 - [x] `feat(core): add command mutex`
 - [x] `feat(core): add arbitration policies`
-- [ ] `feat(core): add Build, Ctx and Module traits`
+- [x] `feat(core): add Service trait`
 - [ ] `feat(core): add step strategies`
 - [ ] `feat(core): add drivetrain component`
 - [ ] `feat(core): add gripper component`
@@ -1079,6 +1095,7 @@ as work progresses.
 ### M4: Macros
 
 - [ ] `docs(examples): add hand-written expansion of a robot! block`
+- [ ] `feat(core): add Build and Ctx traits`
 - [ ] `feat(macros): parse robot! blocks`
 - [ ] `feat(macros): generate topics, tasks and init`
 - [ ] `feat(macros): generate writers and trigger callbacks`
@@ -1178,7 +1195,14 @@ back after the next reset.
   DMA chunk of 32 words; the DMA channel is already erased by embassy-rp. The
   cost is to be measured on hardware.
 - How the compile-time resource check is expressed generically, so the macro
-  stays platform-neutral, is to be settled in M4. `capek-rp` exposes the chip
+  stays platform-neutral, is to be settled in M4.
+- `Build` and `Ctx` are shaped by the hand-written expansion in M4, which has
+  to answer three questions. The macro cannot write `<T as Build>::Config { .. }`
+  while qualified paths in struct expressions are unstable, so configs need a
+  name it can derive or a generated builder. A config holding pins is generic
+  over each pin's type, so `..Default::default()` cannot fill an optional pin
+  such as `en:`. And creating the platform's `Ctx` needs its peripherals and
+  interrupt bindings, so `Platform` needs a step that builds it. `capek-rp` exposes the chip
   totals it checks against: `PIO_BLOCKS`, `STATE_MACHINES` and `DMA_CHANNELS`.
 - With `robot!` and `#[capek::main]`, the macro generates the firmware's single
   `bind_interrupts!`. How the user adds their own handlers to it, such as for

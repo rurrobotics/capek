@@ -17,6 +17,7 @@ pub mod filter;
 pub mod motion;
 pub mod pid;
 pub mod platform;
+pub mod service;
 pub mod trigger;
 pub mod units;
 
