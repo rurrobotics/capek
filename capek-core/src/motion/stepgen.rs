@@ -181,6 +181,7 @@ impl<const N: usize> StepGen<N> {
     /// #     async fn push(&mut self, _words: &[StepWord]) {}
     /// #     async fn finish(&mut self) {}
     /// #     fn halt(&mut self) -> u32 { 0 }
+    /// #     fn take_undelivered(&mut self) -> u32 { 0 }
     /// # }
     /// use capek_core::motion::stepgen::StepGen;
     /// use capek_core::units::UnitExt;
@@ -504,6 +505,9 @@ mod tests {
         }
         async fn finish(&mut self) {}
         fn halt(&mut self) -> u32 {
+            0
+        }
+        fn take_undelivered(&mut self) -> u32 {
             0
         }
     }

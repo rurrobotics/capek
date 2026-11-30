@@ -196,4 +196,8 @@ impl StepperDriver for PioStepDir<'_> {
     fn halt(&mut self) -> u32 {
         self.feeder.halt()
     }
+
+    fn take_undelivered(&mut self) -> u32 {
+        self.feeder.take_unsent()
+    }
 }

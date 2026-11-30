@@ -182,6 +182,7 @@ pub trait StepperDriver {
     async fn push(&mut self, words: &[StepWord]);
     async fn finish(&mut self);                    // every queued step emitted
     fn halt(&mut self) -> u32;                     // hard stop; returns steps not emitted
+    fn take_undelivered(&mut self) -> u32;         // words a dropped push never queued; no stop
 }
 
 pub trait ServoDriver {
@@ -817,9 +818,11 @@ queued.
   a shorter slice.
 
 `Buffered` and `Precomputed` come at the end of M3. Both take back words
-already handed to a driver, so `StepperDriver` first gains a method that
-reports undelivered words without halting; the RP drivers already count them
-for `halt`. Both also need checkpoints to rewind `StepGen` to.
+already handed to a driver: they drop the push, and
+`StepperDriver::take_undelivered` reports the words that never reached the
+queue, without halting. Both also need checkpoints to rewind `StepGen` to. On
+RP, a four-wire driver waits for its queued words before the next push after
+a dropped one, to take its phase from the coils.
 
 Raw ninja-style tables replay through `Stepper::push`, without pausing.
 
@@ -1117,7 +1120,7 @@ as work progresses.
 - [x] `feat(core): make the drivetrain commandable`
 - [x] `feat(core): add proximity sensor`
 - [x] `feat(core): add optional button debouncing`
-- [ ] `feat(core): report undelivered step words without halting`
+- [x] `feat(core): report undelivered step words without halting`
 - [ ] `feat(core): add Buffered step strategy`
 - [ ] `feat(core): add Precomputed step strategy`
 

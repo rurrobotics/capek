@@ -35,6 +35,10 @@ impl StepperDriver for MockStepper {
     fn halt(&mut self) -> u32 {
         core::mem::take(&mut self.undone)
     }
+
+    fn take_undelivered(&mut self) -> u32 {
+        0
+    }
 }
 
 /// Records the last pulse and whether pulses are being sent.

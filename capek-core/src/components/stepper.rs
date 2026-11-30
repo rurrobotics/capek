@@ -51,6 +51,7 @@ impl Default for StepperConfig {
 /// #     async fn push(&mut self, _words: &[StepWord]) {}
 /// #     async fn finish(&mut self) {}
 /// #     fn halt(&mut self) -> u32 { 0 }
+/// #     fn take_undelivered(&mut self) -> u32 { 0 }
 /// # }
 /// use capek_core::units::UnitExt;
 ///
@@ -70,6 +71,9 @@ pub struct Stepper<D: StepperDriver> {
     steps: i32,
     /// Whether the last queued step was forward.
     last_forward: bool,
+    /// Words of inverted pushes counted but not yet handed to the driver,
+    /// which a dropped push leaves behind.
+    pending: u32,
 }
 
 /// Words handed to the driver at once when inverting directions.
@@ -84,6 +88,7 @@ impl<D: StepperDriver> Stepper<D> {
             config,
             steps: 0,
             last_forward: true,
+            pending: 0,
         }
     }
 
@@ -105,6 +110,7 @@ impl<D: StepperDriver> Stepper<D> {
     /// #     async fn push(&mut self, _words: &[StepWord]) {}
     /// #     async fn finish(&mut self) {}
     /// #     fn halt(&mut self) -> u32 { 0 }
+    /// #     fn take_undelivered(&mut self) -> u32 { 0 }
     /// # }
     /// use capek_core::units::UnitExt;
     ///
@@ -155,24 +161,28 @@ impl<D: StepperDriver> Stepper<D> {
     /// Forward is the motor's forward: when the stepper is inverted, each
     /// word's direction is flipped on the way to the driver.
     ///
-    /// Words are counted into the position as they are handed to the driver,
-    /// so after a dropped push, [`halt`](Self::halt) corrects the position
-    /// for exactly the words the driver was given but did not emit.
+    /// Every word is counted into the position when the push starts. After
+    /// a dropped push, [`halt`](Self::halt) and
+    /// [`take_undelivered`](Self::take_undelivered) take off the words that
+    /// were never made, whether the driver was given them or not.
     pub async fn push(&mut self, words: &[StepWord]) {
         if let Some(last) = words.last() {
             self.last_forward = last.forward();
         }
+        self.count(words);
         if !self.config.invert {
-            self.count(words);
             self.driver.push(words).await;
             return;
         }
+        // Chunks not yet handed over are counted here; the driver counts the
+        // rest.
+        self.pending += words.len() as u32;
         let mut buf = [StepWord::new(true, 0); CHUNK];
         for chunk in words.chunks(CHUNK) {
-            self.count(chunk);
             for (out, w) in buf.iter_mut().zip(chunk) {
                 *out = StepWord::new(!w.forward(), w.delay());
             }
+            self.pending -= chunk.len() as u32;
             self.driver.push(&buf[..chunk.len()]).await;
         }
     }
@@ -201,10 +211,26 @@ impl<D: StepperDriver> Stepper<D> {
     /// last queued step did. That holds unless the direction changed among
     /// the last queued steps, which a hard stop rarely meets.
     pub fn halt(&mut self) -> u32 {
-        let dropped = self.driver.halt();
-        let sign = if self.last_forward { 1 } else { -1 };
-        self.steps -= sign * dropped as i32;
+        let dropped = self.driver.halt() + core::mem::take(&mut self.pending);
+        self.uncount(dropped);
         dropped
+    }
+
+    /// Returns how many words of a push dropped partway never reached the
+    /// driver's queue, without stopping the motor, and corrects the position
+    /// for them as [`halt`](Self::halt) does. The words that did reach the
+    /// queue still run.
+    pub fn take_undelivered(&mut self) -> u32 {
+        let undelivered = self.driver.take_undelivered() + core::mem::take(&mut self.pending);
+        self.uncount(undelivered);
+        undelivered
+    }
+
+    /// Takes `n` steps that will never be made off the position, taking them
+    /// to go the way the last queued step did.
+    fn uncount(&mut self, n: u32) {
+        let sign = if self.last_forward { 1 } else { -1 };
+        self.steps -= sign * n as i32;
     }
 }
 
@@ -306,6 +332,9 @@ mod tests {
         fn halt(&mut self) -> u32 {
             core::mem::take(&mut self.undone)
         }
+        fn take_undelivered(&mut self) -> u32 {
+            core::mem::take(&mut self.undone)
+        }
     }
 
     #[test]
@@ -319,9 +348,35 @@ mod tests {
         // The first chunk goes out, the second stalls; then the push is dropped.
         let poll = embassy_futures::poll_once(s.push(&words));
         assert!(poll.is_pending());
-        assert_eq!(s.halt(), CHUNK as u32);
-        // Only the first chunk was made; the last two never reached the driver.
+        // The stalled chunk and the two never handed over were not made.
+        assert_eq!(s.halt(), 100 - CHUNK as u32);
         assert_eq!(s.steps(), CHUNK as i32);
+    }
+
+    #[test]
+    fn undelivered_words_of_an_inverted_push_include_chunks_never_handed_over() {
+        let config = StepperConfig {
+            invert: true,
+            ..Default::default()
+        };
+        let mut s = Stepper::new(StallsOnSecondPush::default(), config);
+        let words = [StepWord::new(true, 10); 100];
+        assert!(embassy_futures::poll_once(s.push(&words)).is_pending());
+        // 32 made; 32 stalled in the driver; 36 never handed to it.
+        assert_eq!(s.take_undelivered(), 68);
+        assert_eq!(s.steps(), CHUNK as i32);
+        assert_eq!(s.take_undelivered(), 0);
+    }
+
+    #[test]
+    fn undelivered_words_come_off_the_position_without_a_halt() {
+        let mut s = Stepper::new(StallsOnSecondPush::default(), StepperConfig::default());
+        block_on(s.push(&[StepWord::new(true, 10); 10]));
+        // The second push stalls and is dropped: none of its words arrive.
+        assert!(embassy_futures::poll_once(s.push(&[StepWord::new(true, 10); 5])).is_pending());
+        assert_eq!(s.take_undelivered(), 5);
+        assert_eq!(s.steps(), 10);
+        assert_eq!(s.take_undelivered(), 0);
     }
 
     #[test]

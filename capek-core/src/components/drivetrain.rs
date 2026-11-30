@@ -15,6 +15,7 @@
 //! #     async fn push(&mut self, _words: &[StepWord]) {}
 //! #     async fn finish(&mut self) {}
 //! #     fn halt(&mut self) -> u32 { 0 }
+//! #     fn take_undelivered(&mut self) -> u32 { 0 }
 //! # }
 //! use capek_core::motion::kinematics::Differential;
 //! use capek_core::motion::profile::Trapezoid;
@@ -510,6 +511,9 @@ mod tests {
             self.0.set(self.0.get() + 1);
             0
         }
+        fn take_undelivered(&mut self) -> u32 {
+            0
+        }
     }
 
     #[test]
@@ -541,6 +545,9 @@ mod tests {
         }
         async fn finish(&mut self) {}
         fn halt(&mut self) -> u32 {
+            0
+        }
+        fn take_undelivered(&mut self) -> u32 {
             0
         }
     }

@@ -112,6 +112,9 @@ impl StepWord {
 ///     fn halt(&mut self) -> u32 {
 ///         0
 ///     }
+///     fn take_undelivered(&mut self) -> u32 {
+///         0
+///     }
 /// }
 ///
 /// let mut driver = Counter { position: 0, enabled: false };
@@ -139,6 +142,13 @@ pub trait StepperDriver {
     /// Stops at once, dropping the queue, and returns how many queued steps
     /// were not emitted.
     fn halt(&mut self) -> u32;
+
+    /// Returns how many words of pushes dropped partway never reached the
+    /// queue, and forgets them. They will never be emitted, while the words
+    /// that did reach the queue still run. Unlike [`halt`](Self::halt), it
+    /// does not stop the motor, so a step strategy can take back words it has
+    /// not delivered yet and send others in their place.
+    fn take_undelivered(&mut self) -> u32;
 }
 
 /// A servo driver: produces the control pulse.

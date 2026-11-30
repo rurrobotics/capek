@@ -242,8 +242,10 @@ impl<'d> Feeder<'d> {
     }
 
     /// Words a dropped future cut off since the last `halt`.
-    pub(crate) fn unsent(&self) -> u32 {
-        self.unsent
+    /// Words of pushes dropped partway that never reached the FIFO, which it
+    /// then forgets.
+    pub(crate) fn take_unsent(&mut self) -> u32 {
+        core::mem::take(&mut self.unsent)
     }
 
     /// Room in the FIFO, in words.

@@ -178,9 +178,9 @@ pub struct PioFourWire<'d> {
     phase: usize,
     /// GPIO number of the first coil pin.
     base: u8,
-    /// The feeder's unsent count when the last push ran to the end. A change
-    /// means a dropped future cut words off and the phase ran ahead.
-    unsent: u32,
+    /// Whether a push was dropped partway, so the phase may have run ahead
+    /// of the steps queued.
+    dropped: bool,
 }
 
 impl<'d> PioFourWire<'d> {
@@ -229,7 +229,7 @@ impl<'d> PioFourWire<'d> {
             sequence: mode.sequence(),
             phase: 0,
             base,
-            unsent: 0,
+            dropped: false,
         }
     }
 
@@ -266,10 +266,11 @@ impl StepperDriver for PioFourWire<'_> {
     /// push after a dropped one first waits for the queued words, so it can
     /// take the phase from the coils.
     async fn push(&mut self, words: &[StepWord]) {
-        if self.feeder.unsent() != self.unsent {
+        if self.dropped {
             self.feeder.finish().await;
             self.resync();
         }
+        self.dropped = true;
         let seq = self.sequence;
         let phase = &mut self.phase;
         self.feeder
@@ -282,7 +283,7 @@ impl StepperDriver for PioFourWire<'_> {
                 pio_word(seq[*phase], w.delay())
             })
             .await;
-        self.unsent = self.feeder.unsent();
+        self.dropped = false;
     }
 
     /// Waits until every queued step has been emitted. Dropping the future
@@ -296,7 +297,13 @@ impl StepperDriver for PioFourWire<'_> {
         let dropped = self.feeder.halt();
         // The phase ran ahead to the last step queued.
         self.resync();
-        self.unsent = 0;
+        self.dropped = false;
         dropped
+    }
+
+    /// The next push after a dropped one still waits for the queued words
+    /// first, to take the phase from the coils.
+    fn take_undelivered(&mut self) -> u32 {
+        self.feeder.take_unsent()
     }
 }

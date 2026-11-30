@@ -37,6 +37,7 @@ use embedded_hal_async::digital::Wait;
 ///     async fn push(&mut self, _words: &[StepWord]) {}
 ///     async fn finish(&mut self) {}
 ///     fn halt(&mut self) -> u32 { 0 }
+///     fn take_undelivered(&mut self) -> u32 { 0 }
 /// }
 ///
 /// struct Pulse;
