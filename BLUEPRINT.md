@@ -871,14 +871,17 @@ guarantee that.
 
 `Buffered<const WORDS: usize = 64, const CHECKPOINTS: usize = 16> { horizon }`
 keeps two batches, A and B. Each holds up to `WORDS` words per axis and up to
-`CHECKPOINTS` checkpoints.
+`CHECKPOINTS` checkpoints. `Buffered::new(horizon)` takes the default sizes;
+other sizes are named, as in `Buffered::<128, 32> { horizon }`.
 
 1. Generate batch A: run slices from `next` until the batch covers half the
    horizon, or until the next slice or checkpoint would not fit. A slice that
    does not fit starts the next batch, so slices are never split.
 2. Start sending A: one push per axis, joined and pinned, so the DMA feeds
    every FIFO from RAM while the CPU is free.
-3. Generate batch B while A is sent.
+3. Generate batch B while A is sent, polling A's push between slices. The RP
+   drivers convert words 32 at a time before the DMA sees them, so the DMA
+   runs at most 32 words ahead of the last poll.
 4. Wait on `select(&mut push_a, &mut interrupt)`.
    - The push ends: B becomes A, and the loop goes back to step 2. When the
      source is spent and nothing is left to send, `run` returns `Done`.
@@ -1218,7 +1221,7 @@ as work progresses.
 - [x] `feat(core): add optional button debouncing`
 - [x] `feat(core): report undelivered step words without halting`
 - [x] `feat(core): add the StepStrategy trait with Realtime`
-- [ ] `feat(core): add Buffered step strategy`
+- [x] `feat(core): add Buffered step strategy`
 - [ ] `feat(core): add Precomputed preset of Buffered`
 
 ### M4: Macros

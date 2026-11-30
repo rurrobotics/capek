@@ -634,8 +634,8 @@ mod tests {
     }
 
     /// Runs `drive` as a service next to `strategy` until the strategy ends.
-    fn serve<T>(
-        drive: Drivetrain<Counts, Trapezoid>,
+    fn serve<T, S: StepStrategy<2>>(
+        drive: Drivetrain<Counts, Trapezoid, S>,
         commands: &CommandMutex<DriveCommand<Trapezoid>>,
         strategy: impl core::future::Future<Output = T>,
     ) -> T {
@@ -689,6 +689,37 @@ mod tests {
             })
             .await;
             outcome
+        });
+        assert_eq!(outcome, Outcome::Completed);
+        assert_eq!(net(&steps), whole);
+    }
+
+    #[test]
+    fn a_hold_and_release_finish_a_route_with_buffered_steps() {
+        use crate::command::WriterId;
+        use crate::command::policy::PerWriterHold;
+        use crate::motion::strategy::Buffered;
+        use embassy_futures::join::join;
+
+        let whole = whole_route();
+        let (drive, steps) = counted();
+        let drive = drive.with_strategy(Buffered::new(Duration::from_millis(20)));
+        let commands = CommandMutex::new(PerWriterHold::new());
+        let strategy = commands.writer(WriterId::new(0));
+        let sensor = commands.writer(WriterId::new(1));
+        // A buffered drivetrain yields once per batch of 10 slices.
+        let (outcome, ()) = serve(drive, &commands, async {
+            join(strategy.follow(route()), async {
+                slices(30).await;
+                sensor.stop();
+                slices(100).await;
+                let paused = net(&steps);
+                slices(10).await;
+                assert_eq!(net(&steps), paused);
+                assert_ne!(paused, whole);
+                sensor.start();
+            })
+            .await
         });
         assert_eq!(outcome, Outcome::Completed);
         assert_eq!(net(&steps), whole);

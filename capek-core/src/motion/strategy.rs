@@ -8,6 +8,8 @@
 //! parent should replan from.
 //!
 //! [`Realtime`] generates each slice just before the drivers need it.
+//! [`Buffered`] generates batches ahead and lets the DMA send one while the
+//! next is generated, taking back what was not delivered when interrupted.
 //!
 //! # Examples
 //!
@@ -54,14 +56,18 @@
 //! ```
 
 use crate::components::Stepper;
-use crate::driver::StepperDriver;
+use crate::driver::{StepWord, StepperDriver};
 use crate::motion::profile::State;
-use crate::motion::stepgen::StepGen;
+use crate::motion::stepgen::{SLICE_WORDS, StepGen};
 use crate::units::Length;
 use core::future::{Future, poll_fn};
-use core::pin::pin;
+use core::pin::{Pin, pin};
 use core::task::Poll;
 use core::time::Duration;
+use embassy_futures::join::join_array;
+use embassy_futures::select::{Either, select};
+use embassy_futures::yield_now;
+use heapless::Vec;
 
 /// One slice of a planned move: where it ends and how long it lasts.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -142,12 +148,296 @@ impl<const N: usize> StepStrategy<N> for Realtime {
     }
 }
 
+/// Generates batches of up to half the horizon ahead: the DMA sends one
+/// batch while the CPU generates the next.
+///
+/// Each batch holds up to `WORDS` words per axis and `CHECKPOINTS` slice
+/// boundaries, a copy of the generator and the motion state at each. When
+/// the interrupt fires, it drops the push, asks each stepper how many words
+/// never reached its queue, finishes the slice the delivered words end in,
+/// and rewinds the generator to that slice's end: the parent replans from
+/// there. Other tasks may hold the executor for up to half the horizon
+/// without a step coming late, as long as generating a batch takes less time
+/// than sending one lasts.
+///
+/// On RP the drivers convert words 32 at a time before the DMA sees them, so
+/// the DMA runs at most 32 words ahead of the CPU; the batch being sent is
+/// polled between the slices of the next to keep it going.
+///
+/// ```
+/// use capek_core::components::{Stepper, StepperConfig};
+/// # use capek_core::driver::{StepWord, StepperDriver};
+/// # struct Driver;
+/// # impl StepperDriver for Driver {
+/// #     const TICK_HZ: u32 = 1_000_000;
+/// #     fn set_enabled(&mut self, _on: bool) {}
+/// #     fn free(&mut self) -> usize { 8 }
+/// #     async fn push(&mut self, _words: &[StepWord]) {}
+/// #     async fn finish(&mut self) {}
+/// #     fn halt(&mut self) -> u32 { 0 }
+/// #     fn take_undelivered(&mut self) -> u32 { 0 }
+/// # }
+/// use capek_core::motion::profile::State;
+/// use capek_core::motion::stepgen::StepGen;
+/// use capek_core::motion::strategy::{Buffered, Slice, StepStrategy, Stopped};
+/// use capek_core::units::UnitExt;
+/// use core::time::Duration;
+///
+/// let mut steppers = [Stepper::new(Driver, StepperConfig::default())];
+/// let mut stepgen = StepGen::new([0.1.mm()], Driver::TICK_HZ);
+/// let mut i = 0;
+/// let next = || {
+///     i += 1;
+///     let state = State::at((i as f32).mm());
+///     (i <= 10).then(|| Slice { state, axes: [state.s], dt: Duration::from_millis(1) })
+/// };
+/// let mut buffered = Buffered::new(Duration::from_millis(20));
+/// let stopped = embassy_futures::block_on(buffered.run(
+///     &mut stepgen,
+///     &mut steppers,
+///     State::REST,
+///     next,
+///     |_| {},
+///     core::future::pending::<()>(),
+/// ));
+/// assert!(matches!(stopped, Stopped::Done));
+/// assert_eq!(steppers[0].steps(), 100);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Buffered<const WORDS: usize = 64, const CHECKPOINTS: usize = 16> {
+    /// How far ahead of the motors steps are generated, at most.
+    pub horizon: Duration,
+}
+
+impl Buffered {
+    /// Generates up to `horizon` ahead, in batches of the default sizes.
+    pub const fn new(horizon: Duration) -> Self {
+        Self { horizon }
+    }
+}
+
+impl<const N: usize, const W: usize, const C: usize> StepStrategy<N> for Buffered<W, C> {
+    async fn run<D: StepperDriver, E>(
+        &mut self,
+        stepgen: &mut StepGen<N>,
+        steppers: &mut [Stepper<D>; N],
+        from: State,
+        mut next: impl FnMut() -> Option<Slice<N>>,
+        mut moved: impl FnMut(&[Stepper<D>; N]),
+        interrupt: impl Future<Output = E>,
+    ) -> Stopped<E> {
+        const {
+            assert!(W >= SLICE_WORDS, "a batch must hold the largest slice");
+            assert!(C >= 2, "a batch needs a checkpoint at each end of a slice");
+        }
+        let half = self.horizon / 2;
+        let mut interrupt = pin!(interrupt);
+        let mut carry = None;
+        let mut a = Batch::<N, W, C>::new(Checkpoint {
+            state: from,
+            stepgen: stepgen.clone(),
+            words: [0; N],
+        });
+        while a.fill(stepgen, &mut next, &mut carry, half) {}
+        loop {
+            if a.is_empty() {
+                return Stopped::Done;
+            }
+            let mut b = Batch::<N, W, C>::new(a.end().restart());
+            let event = {
+                let mut k = 0;
+                let mut push = pin!(join_array(steppers.each_mut().map(|stepper| {
+                    let words = &a.words[k];
+                    k += 1;
+                    stepper.push(words)
+                })));
+                // Generate B while A goes out, polling A between slices so
+                // the driver keeps its DMA going.
+                let mut sent = false;
+                loop {
+                    if !sent {
+                        sent = poll(push.as_mut()).await.is_some();
+                    }
+                    if !b.fill(stepgen, &mut next, &mut carry, half) {
+                        break;
+                    }
+                }
+                if sent {
+                    None
+                } else {
+                    match select(push.as_mut(), interrupt.as_mut()).await {
+                        Either::First(_) => None,
+                        Either::Second(event) => Some(event),
+                    }
+                }
+            };
+            let event = match event {
+                Some(event) => Some(event),
+                None => poll(interrupt.as_mut()).await,
+            };
+            if let Some(event) = event {
+                // The push is dropped: take back what it did not deliver.
+                let delivered: [usize; N] = core::array::from_fn(|k| {
+                    a.words[k]
+                        .len()
+                        .saturating_sub(steppers[k].take_undelivered() as usize)
+                });
+                let end = a
+                    .checkpoints
+                    .iter()
+                    .find(|c| (0..N).all(|k| c.words[k] >= delivered[k]))
+                    .expect("the last checkpoint covers the whole batch");
+                // Finish the slice the delivered words end in.
+                let mut k = 0;
+                join_array(steppers.each_mut().map(|stepper| {
+                    let words = &a.words[k][delivered[k]..end.words[k]];
+                    k += 1;
+                    stepper.push(words)
+                }))
+                .await;
+                moved(steppers);
+                *stepgen = end.stepgen.clone();
+                return Stopped::Interrupted(event, end.state);
+            }
+            moved(steppers);
+            a = b;
+            // A batch of slices without a step pushes nothing that waits.
+            yield_now().await;
+        }
+    }
+}
+
+/// Polls `future` once, with the task's waker.
+async fn poll<F: Future>(mut future: Pin<&mut F>) -> Option<F::Output> {
+    poll_fn(|cx| {
+        Poll::Ready(match future.as_mut().poll(cx) {
+            Poll::Ready(out) => Some(out),
+            Poll::Pending => None,
+        })
+    })
+    .await
+}
+
+/// A slice boundary to rewind to.
+#[derive(Debug, Clone)]
+struct Checkpoint<const N: usize> {
+    state: State,
+    stepgen: StepGen<N>,
+    /// Words each axis has in the batch up to here.
+    words: [usize; N],
+}
+
+impl<const N: usize> Checkpoint<N> {
+    /// The same boundary as the start of the next batch.
+    fn restart(&self) -> Self {
+        Self {
+            words: [0; N],
+            ..self.clone()
+        }
+    }
+}
+
+/// A slice turned into words, with the generator as it left it.
+struct Generated<const N: usize> {
+    state: State,
+    dt: Duration,
+    stepgen: StepGen<N>,
+    words: [Vec<StepWord, SLICE_WORDS>; N],
+}
+
+/// Words of whole slices for each axis, and the boundaries between them.
+struct Batch<const N: usize, const W: usize, const C: usize> {
+    words: [Vec<StepWord, W>; N],
+    checkpoints: Vec<Checkpoint<N>, C>,
+    time: Duration,
+}
+
+impl<const N: usize, const W: usize, const C: usize> Batch<N, W, C> {
+    fn new(start: Checkpoint<N>) -> Self {
+        let mut checkpoints = Vec::new();
+        let _ = checkpoints.push(start);
+        Self {
+            words: core::array::from_fn(|_| Vec::new()),
+            checkpoints,
+            time: Duration::ZERO,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.checkpoints.len() == 1
+    }
+
+    fn end(&self) -> &Checkpoint<N> {
+        self.checkpoints
+            .last()
+            .expect("a batch starts with a checkpoint")
+    }
+
+    /// Adds the next slice, the one carried over or a new one from `next`.
+    /// Returns false once the batch covers `half`, is full, or the slices ran
+    /// out; a slice that does not fit is carried to the next batch.
+    fn fill(
+        &mut self,
+        stepgen: &mut StepGen<N>,
+        next: &mut impl FnMut() -> Option<Slice<N>>,
+        carry: &mut Option<Generated<N>>,
+        half: Duration,
+    ) -> bool {
+        if self.time >= half {
+            return false;
+        }
+        let slice = match carry.take() {
+            Some(slice) => slice,
+            None => match next() {
+                Some(slice) => generate(stepgen, slice),
+                None => return false,
+            },
+        };
+        let fits = !self.checkpoints.is_full()
+            && (0..N).all(|k| self.words[k].len() + slice.words[k].len() <= W);
+        if !fits {
+            assert!(!self.is_empty(), "an empty batch holds any slice");
+            *carry = Some(slice);
+            return false;
+        }
+        for k in 0..N {
+            let _ = self.words[k].extend_from_slice(&slice.words[k]);
+        }
+        self.time += slice.dt;
+        let words = core::array::from_fn(|k| self.words[k].len());
+        let _ = self.checkpoints.push(Checkpoint {
+            state: slice.state,
+            stepgen: slice.stepgen,
+            words,
+        });
+        true
+    }
+}
+
+/// Runs `slice` through `stepgen` into words.
+fn generate<const N: usize>(stepgen: &mut StepGen<N>, slice: Slice<N>) -> Generated<N> {
+    let mut words: [Vec<StepWord, SLICE_WORDS>; N] = core::array::from_fn(|_| Vec::new());
+    stepgen.slice(slice.axes, slice.dt, |k, w| {
+        words[k]
+            .push(w)
+            .expect("more steps in one slice than SLICE_WORDS")
+    });
+    Generated {
+        state: slice.state,
+        dt: slice.dt,
+        stepgen: stepgen.clone(),
+        words,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::components::StepperConfig;
     use crate::mock::MockStepper;
     use crate::units::UnitExt;
+    use core::cell::{Cell, RefCell};
+    use std::rc::Rc;
 
     /// Pending for as many polls as it holds, then ready.
     struct ReadyAfter(u32);
@@ -197,5 +487,141 @@ mod tests {
         assert_eq!(stopped, Stopped::Interrupted("stop", State::at(3.mm())));
         assert_eq!(steppers[0].steps(), 3);
         assert_eq!(moves, 3);
+    }
+
+    /// Records the words it is given. Once it holds `accept` words, it stalls
+    /// on the push that goes past, keeping that push's rest undelivered; it
+    /// stalls only once.
+    struct Partial {
+        log: Rc<RefCell<std::vec::Vec<StepWord>>>,
+        pushes: Rc<RefCell<std::vec::Vec<usize>>>,
+        accept: usize,
+        undelivered: u32,
+    }
+
+    impl Partial {
+        fn new(accept: usize) -> Self {
+            Self {
+                log: Rc::default(),
+                pushes: Rc::default(),
+                accept,
+                undelivered: 0,
+            }
+        }
+    }
+
+    impl StepperDriver for Partial {
+        const TICK_HZ: u32 = 1_000_000;
+        fn set_enabled(&mut self, _on: bool) {}
+        fn free(&mut self) -> usize {
+            usize::MAX
+        }
+        async fn push(&mut self, words: &[StepWord]) {
+            self.pushes.borrow_mut().push(words.len());
+            let room = self.accept.saturating_sub(self.log.borrow().len());
+            if words.len() > room {
+                self.log.borrow_mut().extend_from_slice(&words[..room]);
+                self.undelivered += (words.len() - room) as u32;
+                self.accept = usize::MAX;
+                core::future::pending::<()>().await;
+            }
+            self.log.borrow_mut().extend_from_slice(words);
+        }
+        async fn finish(&mut self) {}
+        fn halt(&mut self) -> u32 {
+            0
+        }
+        fn take_undelivered(&mut self) -> u32 {
+            core::mem::take(&mut self.undelivered)
+        }
+    }
+
+    /// Ten slices of 1 ms moving one axis `mm` each, counted in `i`.
+    fn source(i: &Cell<u32>, mm: f32) -> impl FnMut() -> Option<Slice<1>> + '_ {
+        move || {
+            let n = i.get() + 1;
+            i.set(n);
+            let state = State::at((n as f32 * mm).mm());
+            (n <= 10).then_some(Slice {
+                state,
+                axes: [state.s],
+                dt: Duration::from_millis(1),
+            })
+        }
+    }
+
+    /// The words of the ten slices, run through `Realtime` without a stop.
+    fn realtime_words(mm: f32) -> std::vec::Vec<StepWord> {
+        let driver = Partial::new(usize::MAX);
+        let log = Rc::clone(&driver.log);
+        let mut steppers = [Stepper::new(driver, StepperConfig::default())];
+        let mut stepgen = StepGen::new([0.1.mm()], 1_000_000);
+        let i = Cell::new(0);
+        embassy_futures::block_on(Realtime.run(
+            &mut stepgen,
+            &mut steppers,
+            State::REST,
+            source(&i, mm),
+            |_| {},
+            core::future::pending::<()>(),
+        ));
+        log.take()
+    }
+
+    #[test]
+    fn buffered_sends_the_words_of_realtime_in_batches() {
+        let driver = Partial::new(usize::MAX);
+        let (log, pushes) = (Rc::clone(&driver.log), Rc::clone(&driver.pushes));
+        let mut steppers = [Stepper::new(driver, StepperConfig::default())];
+        let mut stepgen = StepGen::new([0.1.mm()], 1_000_000);
+        let i = Cell::new(0);
+        // Half of a 4 ms horizon: batches of two slices of one step each.
+        let mut buffered = Buffered::new(Duration::from_millis(4));
+        let stopped = embassy_futures::block_on(buffered.run(
+            &mut stepgen,
+            &mut steppers,
+            State::REST,
+            source(&i, 0.1),
+            |_| {},
+            core::future::pending::<()>(),
+        ));
+        assert_eq!(stopped, Stopped::Done);
+        assert_eq!(*pushes.borrow(), [2; 5]);
+        assert_eq!(*log.borrow(), realtime_words(0.1));
+    }
+
+    #[test]
+    fn buffered_takes_back_what_was_not_delivered_and_rewinds() {
+        // Two steps per slice; the driver takes 3 words of the first batch.
+        let driver = Partial::new(3);
+        let log = Rc::clone(&driver.log);
+        let mut steppers = [Stepper::new(driver, StepperConfig::default())];
+        let mut stepgen = StepGen::new([0.1.mm()], 1_000_000);
+        let i = Cell::new(0);
+        let mut buffered = Buffered::new(Duration::from_millis(8));
+        let stopped = embassy_futures::block_on(buffered.run(
+            &mut stepgen,
+            &mut steppers,
+            State::REST,
+            source(&i, 0.2),
+            |_| {},
+            ReadyAfter(0),
+        ));
+        // Word 3 ends in slice 2, so its fourth word went out too.
+        assert_eq!(stopped, Stopped::Interrupted("stop", State::at(0.4.mm())));
+        assert_eq!(log.borrow().len(), 4);
+        assert_eq!(steppers[0].steps(), 4);
+        // Going on from slice 2 gives the words of a run without a stop.
+        i.set(2);
+        embassy_futures::block_on(Realtime.run(
+            &mut stepgen,
+            &mut steppers,
+            State::at(0.4.mm()),
+            source(&i, 0.2),
+            |_| {},
+            core::future::pending::<()>(),
+        ));
+        assert_eq!(*log.borrow(), realtime_words(0.2));
+        assert_eq!(steppers[0].steps(), 20);
     }
 }
