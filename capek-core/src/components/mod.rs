@@ -4,11 +4,13 @@
 //! hardware, and reaches the hardware through a driver supplied by the
 //! platform. The same component works on any platform.
 
+mod drivetrain;
 mod gpio;
 mod hcsr04;
 mod servo;
 mod stepper;
 
+pub use drivetrain::Drivetrain;
 pub use gpio::{Button, ButtonConfig, Output, OutputConfig};
 pub use hcsr04::{Hcsr04, Hcsr04Config};
 pub use servo::{Servo, ServoConfig};

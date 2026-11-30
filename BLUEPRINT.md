@@ -126,7 +126,7 @@ capek-core/src/
 │   ├── servo.rs      Servo<D: ServoDriver>
 │   ├── gpio.rs       Button<I>, Output<O>
 │   ├── hcsr04.rs     Hcsr04<D: PulseTimer>, implements DistanceSensor
-│   ├── drivetrain.rs Drivetrain<L, R>
+│   ├── drivetrain.rs Drivetrain<D, P>
 │   ├── linear_axis.rs LinearAxis<S, H>
 │   ├── gripper.rs    Gripper<S>
 │   ├── proximity.rs  Proximity<S: DistanceSensor>
@@ -256,7 +256,7 @@ pub type Servo<D = <P as Platform>::Servo>     = capek_core::Servo<D>;
 pub type Button                                = capek_core::Button<<P as Platform>::Input>;
 pub type Output                                = capek_core::Output<<P as Platform>::Output>;
 pub type Hcsr04                                = capek_core::Hcsr04<<P as Platform>::PulseTimer>;
-pub type Drivetrain<L = Stepper, R = Stepper>  = capek_core::Drivetrain<L, R>;
+pub type Drivetrain<Pr, D = StepDir>           = capek_core::Drivetrain<D, Pr>;  // Pr: the profile
 ```
 
 - `Stepper` is generic over its driver. Which driver it gets is decided by the
@@ -490,8 +490,7 @@ pub enum DriveCommand {
     Stop,                   // Hold: decelerate and pause, keep the remaining path
     Start,                  // Release: continue the paused move from rest
     Abort,                  // decelerate and drop the move
-    Forward(Length),
-    Backward(Length),
+    Forward(Length),        // negative is backwards
     Turn(Angle),            // in place, positive is counter-clockwise
     Follow(Route),          // waypoints with optional slopes
     SetPose(Pose),          // define the field frame for routes
@@ -500,8 +499,9 @@ pub enum DriveCommand {
 ```
 
 The strategy handle wraps these in methods: `forward`, `backward`, `turn`,
-`follow`, `stop`, `start`, `abort`. An owned `Drivetrain` has the same methods
-directly. Other components get their own enums, for example
+`follow`, `stop`, `start`, `abort`; `backward(d)` sends `Forward(-d)`. An owned
+`Drivetrain` has the motion methods directly, and dropping one halts both
+wheels. Other components get their own enums, for example
 `GripperCommand { Open, Close, Angle(Angle) }` and
 `LinearAxisCommand { Home, Extend, Retract, MoveTo(Length), Stop, Start, Abort }`.
 
@@ -673,7 +673,8 @@ which way each axis moves. For a differential drive:
 converts between path positions and wheel rotations. Each wheel's `Stepper`
 component converts rotations into steps, using its own steps per revolution
 and microstepping. `Pose` is the drivetrain's odometry: it integrates the steps
-actually made into x, y and heading. Routes are expressed in this field frame,
+given to the wheels into x, y and heading, and takes off the steps a halt
+drops. Routes are expressed in this field frame,
 and `SetPose` defines it. Headings are counter-clockwise from the x axis and
 wheel pairs are ordered `[left, right]`. Each odometry update is integrated as
 an arc of constant curvature, which is exact for lines, turns and circular
@@ -1103,7 +1104,8 @@ as work progresses.
 - [x] `feat(core): add arbitration policies`
 - [x] `feat(core): add Service trait`
 - [x] `feat(core): feed steppers slice by slice`
-- [ ] `feat(core): add drivetrain component`
+- [x] `feat(core): add owned drivetrain`
+- [ ] `feat(core): make the drivetrain commandable`
 - [ ] `feat(core): add gripper component`
 - [ ] `feat(core): add linear axis component`
 - [ ] `feat(core): add proximity sensor`

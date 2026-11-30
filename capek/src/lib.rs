@@ -50,3 +50,7 @@ pub type Output = capek_core::Output<<Selected as Platform>::Output>;
 
 /// An HC-SR04 on the selected platform's pulse timer.
 pub type Hcsr04 = capek_core::Hcsr04<<Selected as Platform>::PulseTimer>;
+
+/// A drivetrain with profile `P`, its wheels on [`StepDir`] unless another
+/// driver is named.
+pub type Drivetrain<P, D = StepDir> = capek_core::Drivetrain<D, P>;

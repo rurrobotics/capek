@@ -65,12 +65,12 @@ flowchart TB
     end
 
     subgraph facade["capek"]
-        alias["platform selection<br/>component aliases: Stepper, Servo,<br/>Button, Output, Hcsr04"]
+        alias["platform selection<br/>component aliases: Stepper, Servo,<br/>Button, Output, Hcsr04, Drivetrain"]
     end
 
     subgraph core_crate["capek-core: no chip HAL, tested on the host"]
-        comps["components<br/>Stepper, Servo, Button, Output, Hcsr04"]
-        later["command mutexes, Drivetrain,<br/>Gripper, Proximity, Starter"]
+        comps["components<br/>Stepper, Servo, Button, Output, Hcsr04,<br/>Drivetrain"]
+        later["command mutexes, commanded Drivetrain,<br/>Gripper, Proximity, Starter"]
         motion["motion<br/>profiles, paths, waypoint routes,<br/>speed planner, StepGen"]
         support["units, filters, PID, triggers"]
         traits["driver traits<br/>StepperDriver, ServoDriver, PulseTimer,<br/>embedded-hal pins"]
@@ -238,7 +238,7 @@ flowchart TB
     pio --> pins
 
     classDef planned stroke-dasharray: 5 5
-    class drivetrain,strategy planned
+    class strategy planned
 ```
 
 ### The `robot!` block (planned)
