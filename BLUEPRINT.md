@@ -871,8 +871,10 @@ guarantee that.
 
 `Buffered<const WORDS: usize = 64, const CHECKPOINTS: usize = 16> { horizon }`
 keeps two batches, A and B. Each holds up to `WORDS` words per axis and up to
-`CHECKPOINTS` checkpoints. `Buffered::new(horizon)` takes the default sizes;
-other sizes are named, as in `Buffered::<128, 32> { horizon }`.
+`CHECKPOINTS` checkpoints. `Buffered::new(horizon)` takes the default sizes,
+which cover a 20 ms horizon at up to 6400 steps per second per axis in about
+3 KB with two axes, and a checkpoint at every slice. Other sizes are named, as
+in `Buffered::<128, 32> { horizon, checkpoint: Duration::ZERO }`.
 
 1. Generate batch A: run slices from `next` until the batch covers half the
    horizon, or until the next slice or checkpoint would not fit. A slice that
@@ -910,20 +912,18 @@ short pause at each interruption.
 
 #### `Precomputed`
 
-`Precomputed` is `Buffered` with an unlimited horizon and a checkpoint only
-every 10 ms, so a batch holds as much of the move as `WORDS` allows and the
-checkpoints stay few. A move that fits one batch is generated whole before
-motion starts and costs no CPU while it runs, as in ninja. A longer one
-continues batch by batch, like `Buffered`. A stop is generated when the
-interrupt comes, so the motion may pause while it is computed if the queues
-run dry first.
+`Precomputed` is `Buffered<2048, 128>`, built with `Buffered::precomputed()`:
+an unlimited horizon and a checkpoint only every 10 ms, so a batch holds as
+much of the move as 2048 words per axis allow and the checkpoints stay few.
 
-Decisions to review:
-
-- `Precomputed` as a preset of `Buffered` rather than its own type: one
-  implementation, at the cost of a second batch it may never use.
-- The default sizes: 64 words and 16 checkpoints cover a 20 ms horizon at up
-  to 6400 steps per second per axis, in about 3 KB with two axes.
+- A move that fits one batch is generated whole before motion starts and
+  costs no CPU while it runs, as in ninja. A longer one continues batch by
+  batch, like `Buffered`.
+- A command stops it at the next checkpoint, at most 10 ms on. The stop is
+  generated then, so the motion may pause while it is computed if the queues
+  run dry first.
+- Being a preset of `Buffered` keeps one implementation, at the cost of a
+  second batch it may never use: about 48 KB with two axes.
 
 ### Hardware side on RP
 
@@ -1222,7 +1222,7 @@ as work progresses.
 - [x] `feat(core): report undelivered step words without halting`
 - [x] `feat(core): add the StepStrategy trait with Realtime`
 - [x] `feat(core): add Buffered step strategy`
-- [ ] `feat(core): add Precomputed preset of Buffered`
+- [x] `feat(core): add Precomputed preset of Buffered`
 
 ### M4: Macros
 

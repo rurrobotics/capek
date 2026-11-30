@@ -182,16 +182,15 @@ Motion is split into three independent choices:
 | Strategy | How it works |
 |---|---|
 | `Realtime` (default) | Computes each step just before the hardware needs it. |
-| `Buffered` (planned) | Generates a short window ahead and discards the unsent part when a command changes the motion. |
-| `Precomputed` (planned) | Computes the whole move before it starts. |
+| `Buffered` | Generates a short window ahead and discards the unsent part when a command changes the motion. |
+| `Precomputed` | Computes the whole move before it starts. |
 
 Step timings are streamed to the hardware. The RP backend uses PIO and DMA,
 so pulse timing never depends on the CPU, and both wheels stay synchronised
 in time even on curves.
 
 The motion stack, from describing a move to the step pins. The path and the
-profile are planned once per move; the rest runs once per 1 ms slice. Dashed
-parts are planned.
+profile are planned once per move; the rest runs once per 1 ms slice.
 
 ```mermaid
 flowchart TB
@@ -223,8 +222,8 @@ flowchart TB
 
     pins(["STEP and DIR pins, or four coil pins"])
 
-    drivetrain -.-> describe
-    strategy -.->|decides when it runs| run
+    drivetrain --> describe
+    strategy -->|decides when it runs| run
     path --> spans
     profile --> speeds
     spans --> speeds
@@ -236,9 +235,6 @@ flowchart TB
     driver --> dma
     dma --> pio
     pio --> pins
-
-    classDef planned stroke-dasharray: 5 5
-    class strategy planned
 ```
 
 ### The `robot!` block (planned)

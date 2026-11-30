@@ -10,6 +10,8 @@
 //! [`Realtime`] generates each slice just before the drivers need it.
 //! [`Buffered`] generates batches ahead and lets the DMA send one while the
 //! next is generated, taking back what was not delivered when interrupted.
+//! [`Precomputed`] is a `Buffered` that generates a whole move before it
+//! starts.
 //!
 //! # Examples
 //!
@@ -151,12 +153,12 @@ impl<const N: usize> StepStrategy<N> for Realtime {
 /// Generates batches of up to half the horizon ahead: the DMA sends one
 /// batch while the CPU generates the next.
 ///
-/// Each batch holds up to `WORDS` words per axis and `CHECKPOINTS` slice
-/// boundaries, a copy of the generator and the motion state at each. When
+/// Each batch holds up to `WORDS` words per axis and `CHECKPOINTS`
+/// checkpoints: slice boundaries at least `checkpoint` apart and the end of
+/// the batch, each with a copy of the generator and the motion state. When
 /// the interrupt fires, it drops the push, asks each stepper how many words
-/// never reached its queue, finishes the slice the delivered words end in,
-/// and rewinds the generator to that slice's end: the parent replans from
-/// there. Other tasks may hold the executor for up to half the horizon
+/// never reached its queue, sends the words up to the next checkpoint, and
+/// rewinds the generator to it: the parent replans from there. Other tasks may hold the executor for up to half the horizon
 /// without a step coming late, as long as generating a batch takes less time
 /// than sending one lasts.
 ///
@@ -207,12 +209,49 @@ impl<const N: usize> StepStrategy<N> for Realtime {
 pub struct Buffered<const WORDS: usize = 64, const CHECKPOINTS: usize = 16> {
     /// How far ahead of the motors steps are generated, at most.
     pub horizon: Duration,
+    /// The least time between checkpoints; zero for one at every slice. The
+    /// longer it is, the further an interrupted move runs on.
+    pub checkpoint: Duration,
 }
 
 impl Buffered {
-    /// Generates up to `horizon` ahead, in batches of the default sizes.
+    /// Generates up to `horizon` ahead, in batches of the default sizes,
+    /// with a checkpoint at every slice.
     pub const fn new(horizon: Duration) -> Self {
-        Self { horizon }
+        Self {
+            horizon,
+            checkpoint: Duration::ZERO,
+        }
+    }
+}
+
+/// A [`Buffered`] that generates a whole move before it starts, if the move
+/// fits a batch, as ninja's delay tables did. Build it with
+/// [`Buffered::precomputed`].
+///
+/// A longer move goes on batch by batch. A command stops it at the next
+/// checkpoint, at most 10 ms on; the stop is generated then, so the motion
+/// may pause while it is computed if the queues run dry first. The default
+/// sizes take about 48 KB with two axes.
+pub type Precomputed<const WORDS: usize = 2048, const CHECKPOINTS: usize = 128> =
+    Buffered<WORDS, CHECKPOINTS>;
+
+impl Precomputed {
+    /// Generates as much of each move as a batch of 2048 words per axis
+    /// holds before it starts, with a checkpoint every 10 ms.
+    ///
+    /// ```
+    /// use capek_core::motion::strategy::{Buffered, Precomputed};
+    /// use core::time::Duration;
+    ///
+    /// let precomputed: Precomputed = Buffered::precomputed();
+    /// assert_eq!(precomputed.checkpoint, Duration::from_millis(10));
+    /// ```
+    pub const fn precomputed() -> Self {
+        Self {
+            horizon: Duration::MAX,
+            checkpoint: Duration::from_millis(10),
+        }
     }
 }
 
@@ -228,7 +267,10 @@ impl<const N: usize, const W: usize, const C: usize> StepStrategy<N> for Buffere
     ) -> Stopped<E> {
         const {
             assert!(W >= SLICE_WORDS, "a batch must hold the largest slice");
-            assert!(C >= 2, "a batch needs a checkpoint at each end of a slice");
+            assert!(
+                C >= 3,
+                "a batch needs a checkpoint at each end of a slice and one spare"
+            );
         }
         let half = self.horizon / 2;
         let mut interrupt = pin!(interrupt);
@@ -238,7 +280,8 @@ impl<const N: usize, const W: usize, const C: usize> StepStrategy<N> for Buffere
             stepgen: stepgen.clone(),
             words: [0; N],
         });
-        while a.fill(stepgen, &mut next, &mut carry, half) {}
+        let every = self.checkpoint;
+        while a.fill(stepgen, &mut next, &mut carry, half, every) {}
         loop {
             if a.is_empty() {
                 return Stopped::Done;
@@ -258,7 +301,7 @@ impl<const N: usize, const W: usize, const C: usize> StepStrategy<N> for Buffere
                     if !sent {
                         sent = poll(push.as_mut()).await.is_some();
                     }
-                    if !b.fill(stepgen, &mut next, &mut carry, half) {
+                    if !b.fill(stepgen, &mut next, &mut carry, half, every) {
                         break;
                     }
                 }
@@ -287,7 +330,7 @@ impl<const N: usize, const W: usize, const C: usize> StepStrategy<N> for Buffere
                     .iter()
                     .find(|c| (0..N).all(|k| c.words[k] >= delivered[k]))
                     .expect("the last checkpoint covers the whole batch");
-                // Finish the slice the delivered words end in.
+                // Send the words up to the next checkpoint.
                 let mut k = 0;
                 join_array(steppers.each_mut().map(|stepper| {
                     let words = &a.words[k][delivered[k]..end.words[k]];
@@ -349,7 +392,11 @@ struct Generated<const N: usize> {
 struct Batch<const N: usize, const W: usize, const C: usize> {
     words: [Vec<StepWord, W>; N],
     checkpoints: Vec<Checkpoint<N>, C>,
+    /// The boundary after the last slice, while it is not a checkpoint.
+    tail: Option<Checkpoint<N>>,
     time: Duration,
+    /// Time since the last checkpoint.
+    since: Duration,
 }
 
 impl<const N: usize, const W: usize, const C: usize> Batch<N, W, C> {
@@ -359,12 +406,14 @@ impl<const N: usize, const W: usize, const C: usize> Batch<N, W, C> {
         Self {
             words: core::array::from_fn(|_| Vec::new()),
             checkpoints,
+            tail: None,
             time: Duration::ZERO,
+            since: Duration::ZERO,
         }
     }
 
     fn is_empty(&self) -> bool {
-        self.checkpoints.len() == 1
+        self.checkpoints.len() == 1 && self.tail.is_none()
     }
 
     fn end(&self) -> &Checkpoint<N> {
@@ -373,15 +422,34 @@ impl<const N: usize, const W: usize, const C: usize> Batch<N, W, C> {
             .expect("a batch starts with a checkpoint")
     }
 
-    /// Adds the next slice, the one carried over or a new one from `next`.
-    /// Returns false once the batch covers `half`, is full, or the slices ran
-    /// out; a slice that does not fit is carried to the next batch.
+    /// Adds the next slice, the one carried over or a new one from `next`,
+    /// taking a checkpoint once `every` has passed since the last. Returns
+    /// false once the batch covers `half`, is full, or the slices ran out,
+    /// and then ends the batch with a checkpoint; a slice that does not fit
+    /// is carried to the next batch.
     fn fill(
         &mut self,
         stepgen: &mut StepGen<N>,
         next: &mut impl FnMut() -> Option<Slice<N>>,
         carry: &mut Option<Generated<N>>,
         half: Duration,
+        every: Duration,
+    ) -> bool {
+        let added = self.add(stepgen, next, carry, half, every);
+        if !added && let Some(tail) = self.tail.take() {
+            // There is always room: `add` keeps one checkpoint spare.
+            let _ = self.checkpoints.push(tail);
+        }
+        added
+    }
+
+    fn add(
+        &mut self,
+        stepgen: &mut StepGen<N>,
+        next: &mut impl FnMut() -> Option<Slice<N>>,
+        carry: &mut Option<Generated<N>>,
+        half: Duration,
+        every: Duration,
     ) -> bool {
         if self.time >= half {
             return false;
@@ -393,7 +461,9 @@ impl<const N: usize, const W: usize, const C: usize> Batch<N, W, C> {
                 None => return false,
             },
         };
-        let fits = !self.checkpoints.is_full()
+        // Room for the slice's words and a spare checkpoint, its own or the
+        // one ending the batch.
+        let fits = self.checkpoints.len() + 1 < C
             && (0..N).all(|k| self.words[k].len() + slice.words[k].len() <= W);
         if !fits {
             assert!(!self.is_empty(), "an empty batch holds any slice");
@@ -404,12 +474,19 @@ impl<const N: usize, const W: usize, const C: usize> Batch<N, W, C> {
             let _ = self.words[k].extend_from_slice(&slice.words[k]);
         }
         self.time += slice.dt;
-        let words = core::array::from_fn(|k| self.words[k].len());
-        let _ = self.checkpoints.push(Checkpoint {
+        self.since += slice.dt;
+        let boundary = Checkpoint {
             state: slice.state,
             stepgen: slice.stepgen,
-            words,
-        });
+            words: core::array::from_fn(|k| self.words[k].len()),
+        };
+        if self.since >= every {
+            let _ = self.checkpoints.push(boundary);
+            self.tail = None;
+            self.since = Duration::ZERO;
+        } else {
+            self.tail = Some(boundary);
+        }
         true
     }
 }
@@ -623,5 +700,60 @@ mod tests {
         ));
         assert_eq!(*log.borrow(), realtime_words(0.2));
         assert_eq!(steppers[0].steps(), 20);
+    }
+
+    #[test]
+    fn sparse_checkpoints_send_the_words_up_to_the_next_one() {
+        // One step per slice, a checkpoint every 4 ms; the driver takes 2.
+        let driver = Partial::new(2);
+        let log = Rc::clone(&driver.log);
+        let mut steppers = [Stepper::new(driver, StepperConfig::default())];
+        let mut stepgen = StepGen::new([0.1.mm()], 1_000_000);
+        let i = Cell::new(0);
+        let mut buffered = Buffered::<64, 16> {
+            horizon: Duration::MAX,
+            checkpoint: Duration::from_millis(4),
+        };
+        let stopped = embassy_futures::block_on(buffered.run(
+            &mut stepgen,
+            &mut steppers,
+            State::REST,
+            source(&i, 0.1),
+            |_| {},
+            ReadyAfter(0),
+        ));
+        // The next checkpoint after word 2 is the end of slice 4.
+        assert_eq!(stopped, Stopped::Interrupted("stop", State::at(0.4.mm())));
+        assert_eq!(log.borrow().len(), 4);
+        i.set(4);
+        embassy_futures::block_on(Realtime.run(
+            &mut stepgen,
+            &mut steppers,
+            State::at(0.4.mm()),
+            source(&i, 0.1),
+            |_| {},
+            core::future::pending::<()>(),
+        ));
+        assert_eq!(*log.borrow(), realtime_words(0.1));
+    }
+
+    #[test]
+    fn precomputed_sends_a_short_move_in_one_batch() {
+        let driver = Partial::new(usize::MAX);
+        let (log, pushes) = (Rc::clone(&driver.log), Rc::clone(&driver.pushes));
+        let mut steppers = [Stepper::new(driver, StepperConfig::default())];
+        let mut stepgen = StepGen::new([0.1.mm()], 1_000_000);
+        let i = Cell::new(0);
+        let mut precomputed: Precomputed = Buffered::precomputed();
+        embassy_futures::block_on(precomputed.run(
+            &mut stepgen,
+            &mut steppers,
+            State::REST,
+            source(&i, 0.1),
+            |_| {},
+            core::future::pending::<()>(),
+        ));
+        assert_eq!(*pushes.borrow(), [10]);
+        assert_eq!(*log.borrow(), realtime_words(0.1));
     }
 }
