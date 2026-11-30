@@ -4,18 +4,18 @@
 //! field fills. Every type usable as a block carries `#[capek::block]` on its
 //! block function, which generates a `Block` type next to it. `Block` has one
 //! slot per field, each [`Unset`] or [`Set`], and is both the builder `robot!`
-//! fills with values and a type-level map: a setter trait per field fills a
-//! slot with a type, and [`Resolve`] gives the type the block builds. `robot!`
-//! chains the setters in the order the fields were written, and Rust's trait
-//! solver does the rest. A commanded component then names its command type
-//! through [`Commanded`], and a sensor its reading's type through [`Sensor`].
+//! fills with values and a type-level map: [`Fill`] fills a field's slot with
+//! a type, and [`Resolve`] gives the type the block builds. `robot!` fills the
+//! fields in the order they were written, and Rust's trait solver does the
+//! rest. A commanded component then names its command type through
+//! [`Commanded`], and a sensor its reading's type through [`Sensor`].
 //!
 //! The map for a pair of wheels on one driver, reduced to its types, and the
 //! type `robot!` writes for `Pair { right: .., left: .. }`:
 //!
 //! ```
 //! # #![allow(non_camel_case_types)]
-//! use capek_core::block::{Resolve, Set, Unset};
+//! use capek_core::block::{Fill, Resolve, Set, Unset};
 //! use core::marker::PhantomData;
 //!
 //! /// Two wheels on the same kind of driver.
@@ -25,18 +25,19 @@
 //! }
 //!
 //! // For the block function `fn(left: D, right: D) -> Pair<D>` with
-//! // `D: Copy`: slots in parameter order, all unset to begin with.
+//! // `D: Copy`: slots in parameter order, all unset to begin with, and a
+//! // marker type per field.
 //! pub struct Block<Left = Unset, Right = Unset>(PhantomData<(Left, Right)>);
-//! pub trait left<T> { type Out; }
-//! impl<T, R> left<T> for Block<Unset, R> { type Out = Block<Set<T>, R>; }
-//! pub trait right<T> { type Out; }
-//! impl<T, L> right<T> for Block<L, Unset> { type Out = Block<L, Set<T>>; }
+//! pub struct left;
+//! pub struct right;
+//! impl<T, R> Fill<left, T> for Block<Unset, R> { type Out = Block<Set<T>, R>; }
+//! impl<T, L> Fill<right, T> for Block<L, Unset> { type Out = Block<L, Set<T>>; }
 //! // The function's own bounds keep an unset slot from resolving.
 //! impl<C, D: Copy> Resolve<C> for Block<Set<D>, Set<D>> { type Out = Pair<D>; }
 //!
 //! // Written by `robot!`, fields in the order the block lists them, for the
 //! // platform's context type, here `()`.
-//! type Built = <<<Block as right<u8>>::Out as left<u8>>::Out as Resolve<()>>::Out;
+//! type Built = <<<Block as Fill<right, u8>>::Out as Fill<left, u8>>::Out as Resolve<()>>::Out;
 //!
 //! let pair: Built = Pair { left: 1, right: 2 };
 //! assert_eq!(pair.left + pair.right, 3);
@@ -56,15 +57,15 @@ use crate::command::Command;
 ///
 /// ```compile_fail,E0277
 /// # #![allow(non_camel_case_types)]
-/// # use capek_core::block::{Resolve, Set, Unset};
+/// # use capek_core::block::{Fill, Resolve, Set, Unset};
 /// # use core::marker::PhantomData;
 /// # pub struct Pair<D> { pub left: D, pub right: D }
 /// # pub struct Block<Left = Unset, Right = Unset>(PhantomData<(Left, Right)>);
-/// # pub trait left<T> { type Out; }
-/// # impl<T, R> left<T> for Block<Unset, R> { type Out = Block<Set<T>, R>; }
+/// # pub struct left;
+/// # impl<T, R> Fill<left, T> for Block<Unset, R> { type Out = Block<Set<T>, R>; }
 /// # impl<C, D: Copy> Resolve<C> for Block<Set<D>, Set<D>> { type Out = Pair<D>; }
 /// // `right` is missing.
-/// type Built = <<Block as left<u8>>::Out as Resolve<()>>::Out;
+/// type Built = <<Block as Fill<left, u8>>::Out as Resolve<()>>::Out;
 /// let pair: Built = Pair { left: 1, right: 2 };
 /// ```
 #[diagnostic::on_unimplemented(
@@ -75,6 +76,16 @@ use crate::command::Command;
 )]
 pub trait Resolve<C> {
     /// The type the block builds.
+    type Out;
+}
+
+/// A block with field `F` filled by a value of type `T`.
+///
+/// `F` is the field's marker type, generated with the block. Implemented by
+/// the `Block` types `#[capek::block]` generates, never by hand. See the
+/// [module documentation](self) for an example.
+pub trait Fill<F, T> {
+    /// The block with the field filled.
     type Out;
 }
 

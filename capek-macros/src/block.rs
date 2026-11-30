@@ -13,23 +13,52 @@ use syn::{
     Path, Result, Token, Type, parse_quote,
 };
 
-/// The attribute's arguments: `crate = path`, the crate whose `block` module
-/// the generated code names, `::capek` unless given.
+/// The attribute's arguments: `at = path`, the public module the type is
+/// reached through, starting with `crate`, and `crate = path`, the crate whose
+/// `block` module the generated code names, `::capek` unless given.
 struct Args {
+    at: Path,
     krate: Path,
 }
 
 impl Parse for Args {
     fn parse(input: ParseStream) -> Result<Self> {
-        if input.is_empty() {
-            return Ok(Args {
-                krate: parse_quote!(::capek),
-            });
+        let mut at = None;
+        let mut krate = None;
+        while !input.is_empty() {
+            if input.peek(Token![crate]) {
+                input.parse::<Token![crate]>()?;
+                input.parse::<Token![=]>()?;
+                krate = Some(input.call(Path::parse_mod_style)?);
+            } else {
+                let key: Ident = input.parse()?;
+                if key != "at" {
+                    return Err(Error::new_spanned(key, "expected `at` or `crate`"));
+                }
+                input.parse::<Token![=]>()?;
+                let path = input.call(Path::parse_mod_style)?;
+                if path.leading_colon.is_some() || path.segments[0].ident != "crate" {
+                    return Err(Error::new_spanned(
+                        path,
+                        "`at` is a path from this crate's root, starting with `crate`",
+                    ));
+                }
+                at = Some(path);
+            }
+            if !input.is_empty() {
+                input.parse::<Token![,]>()?;
+            }
         }
-        input.parse::<Token![crate]>()?;
-        input.parse::<Token![=]>()?;
-        let krate = input.call(Path::parse_mod_style)?;
-        Ok(Args { krate })
+        let at = at.ok_or_else(|| {
+            Error::new(
+                input.span(),
+                "#[capek::block] needs `at = crate::path::to::module`, the public module of the type",
+            )
+        })?;
+        Ok(Args {
+            at,
+            krate: krate.unwrap_or_else(|| parse_quote!(::capek)),
+        })
     }
 }
 
@@ -54,7 +83,7 @@ struct Field {
 /// Expands `#[capek::block]` on `item`, an impl block holding the block
 /// function.
 pub fn expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
-    let Args { krate } = syn::parse2(attr)?;
+    let Args { at, krate } = syn::parse2(attr)?;
     let mut imp: ItemImpl = syn::parse2(item)?;
     if imp.trait_.is_some() {
         return Err(Error::new_spanned(
@@ -285,11 +314,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
                 }
             }
 
-            pub trait #field_name<__T> {
-                type Out;
-            }
-
-            impl<__T, #(#others),*> #field_name<__T> for Block<#(#before),*> {
+            impl<__T, #(#others),*> #block::Fill<fields::#field_name, __T> for Block<#(#before),*> {
                 type Out = Block<#(#after_t),*>;
             }
         });
@@ -407,6 +432,14 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
             #[allow(unused_imports)]
             use super::*;
 
+            /// One marker type per field, naming it to `Fill`.
+            pub mod fields {
+                #(
+                    #[doc = "Marks a field."]
+                    pub struct #names;
+                )*
+            }
+
             /// The block, one slot per field.
             pub struct Block<#(#slots = #block::Unset),*> {
                 #(#names: #slots,)*
@@ -485,9 +518,33 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
         }
     };
 
+    // An exported macro reaching the module from anywhere, imported along
+    // with the type through a macro-only re-export under the type's name.
+    let rest: Vec<&Ident> = at.segments.iter().skip(1).map(|s| &s.ident).collect();
+    let mut mac_name = String::from("__capek_block");
+    for segment in &rest {
+        mac_name.push('_');
+        mac_name.push_str(&segment.unraw().to_string());
+    }
+    mac_name.push('_');
+    mac_name.push_str(&name.to_string());
+    let mac = Ident::new(&mac_name, name.span());
+    let type_ident = &name;
+    let lookup = quote! {
+        #[doc(hidden)]
+        #[macro_export]
+        macro_rules! #mac {
+            ($($path:tt)*) => { $crate #(::#rest)* :: #module :: $($path)* };
+        }
+
+        #[doc(hidden)]
+        pub use #mac as #type_ident;
+    };
+
     Ok(quote! {
         #imp
         #module_tokens
+        #lookup
     })
 }
 

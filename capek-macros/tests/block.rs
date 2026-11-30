@@ -1,6 +1,6 @@
 //! `#[capek::block]` on the shapes capek's blocks take.
 
-use capek_core::block::Resolve;
+use capek_core::block::{Fill, Resolve};
 use capek_macros::block;
 
 /// How a drivetrain spaces its steps.
@@ -19,7 +19,7 @@ pub struct Drive<D, S> {
     pub strategy: S,
 }
 
-#[block(crate = ::capek_core)]
+#[block(at = crate, crate = ::capek_core)]
 impl<D: Copy, S> Drive<D, S> {
     fn block(
         left: D,
@@ -38,9 +38,11 @@ impl<D: Copy, S> Drive<D, S> {
 
 #[test]
 fn left_out_generic_field_takes_its_default_type_and_value() {
-    use __capek_Drive::{Block, left, right};
-    type Built = <<<Block as left<u8>>::Out as right<u8>>::Out as Resolve<()>>::Out;
-    let drive: Built = Block::new().left(1u8).right(2u8).build(&mut ());
+    type Built = <<<Drive!(Block) as Fill<Drive!(fields::left), u8>>::Out as Fill<
+        Drive!(fields::right),
+        u8,
+    >>::Out as Resolve<()>>::Out;
+    let drive: Built = Drive!(build)(<Drive!(Block)>::new().left(1u8).right(2u8), &mut ());
     assert_eq!(
         drive,
         Drive {
@@ -54,9 +56,11 @@ fn left_out_generic_field_takes_its_default_type_and_value() {
 
 #[test]
 fn set_generic_field_changes_the_type() {
-    use __capek_Drive::{Block, left, right, strategy};
-    type Built = <<<<Block as strategy<Buffered>>::Out as right<u8>>::Out as left<u8>>::Out as Resolve<()>>::Out;
-    let drive: Built = Block::new()
+    type Built = <<<<Drive!(Block) as Fill<Drive!(fields::strategy), Buffered>>::Out as Fill<
+        Drive!(fields::right),
+        u8,
+    >>::Out as Fill<Drive!(fields::left), u8>>::Out as Resolve<()>>::Out;
+    let drive: Built = <Drive!(Block)>::new()
         .strategy(Buffered(20))
         .microsteps(8)
         .right(2u8)
@@ -101,7 +105,7 @@ pub struct Lamp<P> {
     pub name: Option<Name>,
 }
 
-#[block(crate = ::capek_core)]
+#[block(at = crate, crate = ::capek_core)]
 impl<P> Lamp<P> {
     fn block<C: MakePin<Pin = P>>(ctx: &mut C, pin: u8, #[into] name: Option<Name>) -> Self {
         Lamp {
@@ -113,9 +117,8 @@ impl<P> Lamp<P> {
 
 #[test]
 fn type_follows_the_context_and_optional_fields_default_to_none() {
-    use __capek_Lamp::Block;
-    type Built = <Block as Resolve<Host>>::Out;
-    let lamp: Built = Block::new().pin(25).build(&mut Host);
+    type Built = <Lamp!(Block) as Resolve<Host>>::Out;
+    let lamp: Built = Lamp!(build)(<Lamp!(Block)>::new().pin(25), &mut Host);
     assert_eq!(
         lamp,
         Lamp {
@@ -123,7 +126,7 @@ fn type_follows_the_context_and_optional_fields_default_to_none() {
             name: None
         }
     );
-    let named = Block::new().name("status").pin(3).build(&mut Host);
+    let named = <Lamp!(Block)>::new().name("status").pin(3).build(&mut Host);
     assert_eq!(named.name, Some(Name("status")));
 }
 
@@ -133,7 +136,7 @@ pub struct Tag<'a> {
     pub text: &'a str,
 }
 
-#[block(crate = ::capek_core)]
+#[block(at = crate, crate = ::capek_core)]
 impl<'a> Tag<'a> {
     fn block(#[default("none")] text: &'a str) -> Self {
         Tag { text }
@@ -142,9 +145,30 @@ impl<'a> Tag<'a> {
 
 #[test]
 fn concrete_fields_with_lifetimes_resolve_and_default() {
-    use __capek_Tag::Block;
-    type Built = <Block as Resolve<()>>::Out;
-    let tag: Built = Block::new().build(&mut ());
+    type Built = <Tag!(Block) as Resolve<()>>::Out;
+    let tag: Built = <Tag!(Block)>::new().build(&mut ());
     assert_eq!(tag.text, "none");
-    assert_eq!(Block::new().text("hi").build(&mut ()).text, "hi");
+    assert_eq!(<Tag!(Block)>::new().text("hi").build(&mut ()).text, "hi");
+}
+
+mod parts {
+    /// A block reached through a module, re-exported at the crate root.
+    #[derive(Debug, PartialEq)]
+    pub struct Knob(pub u8);
+
+    #[capek_macros::block(at = crate::parts, crate = ::capek_core)]
+    impl Knob {
+        fn block(#[default(5)] turns: u8) -> Self {
+            Knob(turns)
+        }
+    }
+}
+
+pub use parts::Knob;
+
+#[test]
+fn a_re_exported_type_carries_its_lookup() {
+    type Built = <Knob!(Block) as Resolve<()>>::Out;
+    let knob: Built = Knob!(build)(<Knob!(Block)>::new(), &mut ());
+    assert_eq!(knob, Knob(5));
 }

@@ -20,12 +20,16 @@ mod block;
 ///   `build(&mut ctx)`, which calls the block function. `robot!` calls the
 ///   module's `build(block, &mut ctx)` function instead, so a missing field
 ///   is reported by name;
-/// - a setter trait per field, so `robot!` can name the built type as
-///   `<<Block as field<T>>::Out as .. as Resolve<Ctx>>::Out` without knowing
-///   which generic parameter a field fills.
+/// - a marker type per field in `fields`, so `robot!` can name the built
+///   type as `<<Block as Fill<fields::a, A>>::Out as .. as Resolve<Ctx>>::Out`
+///   without knowing which generic parameter a field fills.
 ///
-/// Wherever the type is re-exported, re-export `__capek_<Type>` with it, as
-/// `robot!` finds the module next to the type's path.
+/// It also exports a hidden macro under the type's own name, which a `use` of
+/// the type imports along with it: `Type!(Block)`, `Type!(fields::a)` and
+/// `Type!(build)` reach the module from anywhere. `at = crate::path` names the
+/// public module the type is reached through, where `__capek_<Type>` must be
+/// reachable too; put the impl in the module that defines the type, and
+/// re-export `__capek_<Type>` if that module is private.
 ///
 /// Fields:
 ///
@@ -43,8 +47,8 @@ mod block;
 ///   takes the inner value.
 /// - Any other field left out is a compile error naming it.
 ///
-/// The `crate = path` argument names the crate whose `block` module the
-/// generated code uses, `::capek` by default; capek's own crates pass
+/// The optional `crate = path` argument names the crate whose `block` module
+/// the generated code uses, `::capek` by default; capek's own crates pass
 /// `crate = crate` or `crate = ::capek_core`.
 ///
 /// ```
@@ -62,7 +66,7 @@ mod block;
 /// #[derive(Debug, PartialEq)]
 /// pub struct Slow;
 ///
-/// #[capek_macros::block(crate = ::capek_core)]
+/// #[capek_macros::block(at = crate, crate = ::capek_core)]
 /// impl<D: Copy, S> Pair<D, S> {
 ///     fn block(
 ///         left: D,
@@ -76,12 +80,13 @@ mod block;
 /// }
 ///
 /// fn main() {
-///     use __capek_Pair::{Block, left, right};
+///     use capek_core::block::Fill;
 ///
 ///     // What `robot!` writes for `Pair { right: .., left: .. }` on `u8`
-///     // wheels: the type, then the value.
-///     type Built = <<<Block as right<u8>>::Out as left<u8>>::Out as Resolve<()>>::Out;
-///     let pair: Built = Block::new().right(2u8).left(1u8).build(&mut ());
+///     // wheels: the type, then the value, both through the `Pair!` lookup.
+///     type Built = <<<Pair!(Block) as Fill<Pair!(fields::right), u8>>::Out
+///         as Fill<Pair!(fields::left), u8>>::Out as Resolve<()>>::Out;
+///     let pair: Built = Pair!(build)(<Pair!(Block)>::new().right(2u8).left(1u8), &mut ());
 ///
 ///     assert_eq!(pair.left + pair.right, 3);
 ///     assert_eq!((pair.gap, pair.strategy, pair.label), (10, Slow, None));
@@ -92,13 +97,13 @@ mod block;
 ///
 /// ```compile_fail,E0277
 /// # pub struct Pair<D> { pub left: D, pub right: D }
-/// # #[capek_macros::block(crate = ::capek_core)]
+/// # #[capek_macros::block(at = crate, crate = ::capek_core)]
 /// # impl<D: Copy> Pair<D> {
 /// #     fn block(left: D, right: D) -> Self { Pair { left, right } }
 /// # }
 /// # fn main() {
 /// // error: missing field `right` in this `Pair` block
-/// let pair = __capek_Pair::build(__capek_Pair::Block::new().left(1u8), &mut ());
+/// let pair = Pair!(build)(<Pair!(Block)>::new().left(1u8), &mut ());
 /// # }
 /// ```
 #[proc_macro_attribute]

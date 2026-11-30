@@ -1074,18 +1074,26 @@ Next to it the attribute generates a hidden module `__capek_<Type>` with one
   `robot!` calls the module's `build(block, &mut ctx)` function, which
   reports a missing field by name;
 - a type-level map from the block's field types to the type it builds: a
-  setter trait per field and an impl of `capek_core::block::Resolve<C>` with
-  the block function's own bounds, such as `Stepper<D>, Stepper<D>,
-  Differential, P, S` giving `Drivetrain<D, P, S>`. `C` is the context type,
-  as a `Button` built from it is `Button<C::Input, C::Delay>`.
+  marker type per field, impls of `capek_core::block::Fill<Field, T>`, and an
+  impl of `capek_core::block::Resolve<C>` with the block function's own
+  bounds, such as `Stepper<D>, Stepper<D>, Differential, P, S` giving
+  `Drivetrain<D, P, S>`. `C` is the context type, as a `Button` built from it
+  is `Button<C::Input, C::Delay>`.
 
 A field marked `#[default(expr)]` may be left out; a generic one names the
 default's type as `#[default(Type = expr)]` unless it can be read off the
 expression, such as `Realtime`. An `Option` field is `None` unless set, and
 `#[into]` lets a setter take anything that converts into the field's type,
-such as any pin into an erased one. `robot!` finds the module next to the
-block's path, so wherever a type is re-exported, its `__capek_<Type>` is
-re-exported with it, the facade's aliases included.
+such as any pin into an erased one.
+
+`robot!` reaches the module through a hidden macro the attribute exports
+under the type's own name, so a `use` of the type, or any re-export of it,
+brings it along: `Drivetrain!(Block)`, `Drivetrain!(fields::profile)` and
+`Drivetrain!(build)`. Rust gives a macro no way to learn where a type lives,
+so the attribute is told once, as `#[capek::block(at = crate::components)]`,
+and `__capek_<Type>` has to be reachable there. A facade alias, such as
+`capek::StepDir`, re-exports the platform driver's lookup macro under the
+alias's name.
 
 `robot!` writes the type of a block as a chain of those setters, in the order
 the fields were written, with nested blocks resolved first, and Rust's trait
@@ -1132,7 +1140,9 @@ A component or sensor of your own is used exactly like capek's:
    parameters are the block's fields, with `#[default(..)]` on optional
    ones; a part such as a stepper is a parameter of that type, and the
    platform primitives it makes come from the `Ctx` traits, through a `ctx`
-   parameter. Re-export `__capek_<Type>` wherever the type is re-exported.
+   parameter. `at = crate::path` names the public module the type is reached
+   through; if the impl's module is private, re-export `__capek_<Type>` at
+   that path.
 3. For a commanded component, define its command enum, implement `Command`
    for it, implement `Commanded` to name it, and implement `Service` reading
    from a `CommandMutex`.
