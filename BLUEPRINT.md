@@ -1209,7 +1209,7 @@ as work progresses.
 - [x] `feat(examples): add stepper examples for RP2040 and RP2350`
 - [x] `ci: build capek-rp and the examples`
 
-### M3: Commands and components
+### M3: Commands and components (done)
 
 - [x] `feat(core): add command mutex`
 - [x] `feat(core): add arbitration policies`
@@ -1325,8 +1325,7 @@ back after the next reset.
 ## Open points and assumptions
 
 - 1 ms slices and a 20 ms `Buffered` horizon should be fine on the RP2040 at up
-  to about 2000 steps per second per axis. This is to be measured on hardware
-  once the step strategies land in M3.
+  to about 2000 steps per second per axis. This is to be measured on hardware.
 - A 1 MHz tick gives a 31-bit delay range of about 35 minutes per step.
 - `Precomputed` needs `max_steps × 4 bytes × axes` of RAM and is opt-in.
 - A commanded drivetrain's pose stays inside its task. How the strategy reads

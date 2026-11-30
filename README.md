@@ -293,7 +293,7 @@ by hand.
 - [x] **M0** Workspace scaffold and CI
 - [x] **M1** `capek-core`: units, filters, PID, profiles, waypoint routes, step generation, platform contract, base components, triggers
 - [x] **M2** RP platform crate: step/dir and four-wire steppers, servos, GPIO
-- [ ] **M3** Command mutexes, step strategies and components
+- [x] **M3** Command mutexes, step strategies and components
 - [ ] **M4** `robot!` and `#[capek::main]`
 - [ ] **M5** Link: transport trait, USB serial, `capek-proto`
 - [ ] **M6** Wi-Fi and OTA updates: `capek-contrib`, embassy-boot
