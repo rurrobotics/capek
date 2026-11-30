@@ -44,9 +44,15 @@
 //! assert_eq!(stepgen.steps(), [1000, 1000]);
 //! ```
 
-use crate::driver::StepWord;
+use crate::components::Stepper;
+use crate::driver::{StepWord, StepperDriver};
 use crate::units::Length;
 use core::time::Duration;
+use embassy_futures::join::join_array;
+use embassy_futures::yield_now;
+
+/// Most steps one axis may make in a slice run by [`StepGen::feed`].
+pub const SLICE_WORDS: usize = 64;
 
 /// Turns axis positions, sampled once per time slice, into step timings.
 ///
@@ -145,6 +151,72 @@ impl<const N: usize> StepGen<N> {
             // what a word can hold.
             self.last[k] = (self.last[k] - ticks).max(-(StepWord::MAX_DELAY as f32));
         }
+    }
+
+    /// Runs one slice like [`slice`](Self::slice) and queues its words on
+    /// `steppers`, one per axis, returning once every word is queued.
+    ///
+    /// Fed slice by slice, a move runs ahead of the motors only by what the
+    /// drivers' queues hold, so a stop or a new plan can start from the state
+    /// of the last slice fed. All steppers are fed at once, so waiting for
+    /// room on one axis never starves another. It yields once per slice, as
+    /// slow motion makes slices without a step.
+    ///
+    /// Let it finish: a push dropped partway leaves the steppers behind the
+    /// generator.
+    ///
+    /// # Panics
+    ///
+    /// If an axis makes more than [`SLICE_WORDS`] steps in the slice. A
+    /// faster axis needs a shorter slice.
+    ///
+    /// ```
+    /// use capek_core::components::{Stepper, StepperConfig};
+    /// # use capek_core::driver::{StepWord, StepperDriver};
+    /// # struct Driver;
+    /// # impl StepperDriver for Driver {
+    /// #     const TICK_HZ: u32 = 1_000_000;
+    /// #     fn set_enabled(&mut self, _on: bool) {}
+    /// #     fn free(&mut self) -> usize { 8 }
+    /// #     async fn push(&mut self, _words: &[StepWord]) {}
+    /// #     async fn finish(&mut self) {}
+    /// #     fn halt(&mut self) -> u32 { 0 }
+    /// # }
+    /// use capek_core::motion::stepgen::StepGen;
+    /// use capek_core::units::UnitExt;
+    /// use core::time::Duration;
+    ///
+    /// let mut steppers = [Stepper::new(Driver, StepperConfig::default())];
+    /// let mut stepgen = StepGen::new([0.1.mm()], Driver::TICK_HZ);
+    /// // 1 mm in 10 slices of 1 ms.
+    /// for i in 1..=10 {
+    ///     let position = (i as f32 * 0.1).mm();
+    ///     let slice = stepgen.feed(&mut steppers, [position], Duration::from_millis(1));
+    ///     embassy_futures::block_on(slice);
+    /// }
+    /// assert_eq!(steppers[0].steps(), 10);
+    /// ```
+    pub async fn feed<D: StepperDriver>(
+        &mut self,
+        steppers: &mut [Stepper<D>; N],
+        axes: [Length; N],
+        dt: Duration,
+    ) {
+        let mut words: [heapless::Vec<StepWord, SLICE_WORDS>; N] =
+            core::array::from_fn(|_| heapless::Vec::new());
+        self.slice(axes, dt, |k, w| {
+            words[k]
+                .push(w)
+                .expect("more steps in one slice than SLICE_WORDS")
+        });
+        let mut axis = 0;
+        join_array(steppers.each_mut().map(|stepper| {
+            let words = &words[axis];
+            axis += 1;
+            stepper.push(words)
+        }))
+        .await;
+        yield_now().await;
     }
 
     /// Steps emitted on each axis since the start of the current move, net of
@@ -381,5 +453,86 @@ mod tests {
         assert_eq!(count, 1002);
         // The first step comes half a step in; the rest 300 ticks apart.
         assert_eq!(total, 150 + 1001 * 300);
+    }
+
+    #[test]
+    fn feed_queues_every_word_of_a_move() {
+        use crate::components::{Stepper, StepperConfig};
+        use crate::mock::MockStepper;
+
+        let path = Line(300.mm());
+        let profile = SCurve {
+            max_speed: 400.mm_per_s(),
+            accel: 1200.mm_per_s2(),
+            jerk: 8000.mm_per_s3(),
+        };
+        let spans = [crate::motion::planner::Span::new(300.mm())];
+        let pieces = plan_speeds(&profile, &spans, 0.mm_per_s(), 0.mm_per_s());
+        let mut trajectory = Trajectory::new(profile, pieces, State::REST);
+        let mut stepgen = StepGen::new([0.1.mm(); 2], TICKS);
+        let inverted = StepperConfig {
+            invert: true,
+            ..Default::default()
+        };
+        let mut steppers = [
+            Stepper::new(MockStepper::default(), StepperConfig::default()),
+            Stepper::new(MockStepper::default(), inverted),
+        ];
+        while !trajectory.is_done() {
+            let state = trajectory.advance(DT);
+            embassy_futures::block_on(stepgen.feed(&mut steppers, path.axes(state.s), DT));
+        }
+        assert_eq!(steppers[0].steps(), 3000);
+        assert_eq!(steppers[1].steps(), 3000);
+    }
+
+    /// A full queue on axis 0 that never takes a word; axis 1 takes all.
+    struct StallsAxisZero {
+        axis: usize,
+    }
+
+    impl StepperDriver for StallsAxisZero {
+        const TICK_HZ: u32 = 1_000_000;
+        fn set_enabled(&mut self, _on: bool) {}
+        fn free(&mut self) -> usize {
+            0
+        }
+        async fn push(&mut self, words: &[StepWord]) {
+            if self.axis == 0 && !words.is_empty() {
+                core::future::pending::<()>().await;
+            }
+        }
+        async fn finish(&mut self) {}
+        fn halt(&mut self) -> u32 {
+            0
+        }
+    }
+
+    #[test]
+    fn feed_does_not_starve_an_axis_behind_a_full_queue() {
+        use crate::components::{Stepper, StepperConfig};
+
+        let mut steppers =
+            [0, 1].map(|axis| Stepper::new(StallsAxisZero { axis }, StepperConfig::default()));
+        // Five steps on each axis in one slice.
+        let mut stepgen = StepGen::new([1.mm(); 2], TICKS);
+        let poll = embassy_futures::poll_once(stepgen.feed(&mut steppers, [5.mm(); 2], DT));
+        assert!(poll.is_pending());
+        // Axis 1 was handed its words while axis 0 waited.
+        assert_eq!(steppers[1].steps(), 5);
+    }
+
+    #[test]
+    fn feed_yields_on_a_slice_without_steps() {
+        use crate::components::{Stepper, StepperConfig};
+        use crate::mock::MockStepper;
+
+        let mut steppers = [Stepper::new(
+            MockStepper::default(),
+            StepperConfig::default(),
+        )];
+        let mut stepgen = StepGen::new([1.mm()], TICKS);
+        let poll = embassy_futures::poll_once(stepgen.feed(&mut steppers, [0.1.mm()], DT));
+        assert!(poll.is_pending());
     }
 }

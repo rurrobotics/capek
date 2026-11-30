@@ -118,8 +118,7 @@ capek-core/src/
 │   ├── route.rs      Waypoint, Route, RoutePath, quintic Hermite segments
 │   ├── planner.rs    speed planning along a path
 │   ├── stepgen.rs    StepGen
-│   ├── strategy.rs   StepStrategy: Buffered, Realtime, Precomputed
-│   └── table.rs      raw StepWord replay
+│   └── strategy.rs   StepStrategy: Buffered, Realtime, Precomputed
 ├── build.rs          Build, Ctx: constructing parts from robot! blocks
 ├── service.rs        Service: a part that runs as its own task
 ├── components/
@@ -790,8 +789,26 @@ A step strategy decides when `StepGen` runs relative to the hardware.
 | `Realtime` | only when the driver's queue has room | replans immediately | the queue depth, at most 8 words on RP | none |
 | `Precomputed { max_steps }` | the whole move before motion starts | discards the rest of the table and plans the stop or remainder on the spot | one DMA chunk in flight | `max_steps` words per axis |
 
-Raw ninja-style tables remain available through `run_table(&words)`, which
-replays them without pausing.
+`Realtime` is the only one so far. `StepGen::feed(steppers, axes, dt)` runs
+one slice and queues its words on the steppers, returning once every word is
+queued.
+
+- A move fed slice by slice runs ahead of the motors only by what the
+  drivers' queues hold. A stop or a new plan starts from the state of the last
+  slice fed, and nothing already queued is taken back.
+- All steppers are fed at once, so waiting for room on one axis never starves
+  another.
+- `feed` yields once per slice, because slow motion makes slices without a
+  step that would otherwise never wait.
+- A slice holds at most `SLICE_WORDS`, 64, steps per axis. A faster axis needs
+  a shorter slice.
+
+`Buffered` and `Precomputed` come at the end of M3. Both take back words
+already handed to a driver, so `StepperDriver` first gains a method that
+reports undelivered words without halting; the RP drivers already count them
+for `halt`. Both also need checkpoints to rewind `StepGen` to.
+
+Raw ninja-style tables replay through `Stepper::push`, without pausing.
 
 ### Hardware side on RP
 
@@ -1018,7 +1035,7 @@ panics before that point rolls back on the next reset.
 | `actuators/gripper.rs` | `Gripper` |
 | `profiles/trapezoid.rs` | `FastTrapezoid` |
 | `profiles/power.rs` | `FastPower` with `p` = 3, with `max_speed` as the speed actually reached |
-| whole-move delay tables | the `Precomputed` strategy, or `run_table` |
+| whole-move delay tables | the `Precomputed` strategy, or `Stepper::push` for raw tables |
 | `sensors/ultrasonic.rs` | the `Hcsr04` component, timed by the platform's `PulseTimer` instead of spinning |
 | `sensors/proximity.rs` and the aborting `select` | `Proximity` triggers sending `Stop` and `Start`; the move finishes after release |
 | `tasks/receiver.rs` and the global signals | the link task and `RobotCommand` |
@@ -1085,12 +1102,15 @@ as work progresses.
 - [x] `feat(core): add command mutex`
 - [x] `feat(core): add arbitration policies`
 - [x] `feat(core): add Service trait`
-- [ ] `feat(core): add step strategies`
+- [x] `feat(core): feed steppers slice by slice`
 - [ ] `feat(core): add drivetrain component`
 - [ ] `feat(core): add gripper component`
 - [ ] `feat(core): add linear axis component`
 - [ ] `feat(core): add proximity sensor`
 - [ ] `feat(core): add starter sensor`
+- [ ] `feat(core): report undelivered step words without halting`
+- [ ] `feat(core): add Buffered step strategy`
+- [ ] `feat(core): add Precomputed step strategy`
 
 ### M4: Macros
 
@@ -1191,6 +1211,29 @@ back after the next reset.
   once the step strategies land in M3.
 - A 1 MHz tick gives a 31-bit delay range of about 35 minutes per step.
 - `Precomputed` needs `max_steps × 4 bytes × axes` of RAM and is opt-in.
+- A possible way for `Buffered` and `Precomputed` to change the motion is to
+  edit words in place instead of taking them back. A DMA channel reads each
+  word from RAM only when the PIO FIFO has room, so a word overwritten before
+  the DMA reaches it goes out with its new value. Ninja's whole-move table was
+  the DMA's source in this way, although ninja never edited it.
+  - Only words past the DMA's read position can change. The words it has
+    read, up to 8 in the FIFO and the one the PIO is running are committed.
+  - The channel's `READ_ADDR` or `TRANS_COUNT` register shows that position
+    while it runs. The DMA can take the next word between the check and the
+    write, so an edit needs a margin of a few words and must land before the
+    DMA gets there.
+  - A transfer's length is fixed when it starts. Shortening a move means
+    aborting the transfer after its new end word; lengthening it means a
+    second transfer. A capek word carries its own direction, so an edit can
+    reverse an axis.
+  - It needs a new DMA path in `capek-rp`. `dma_push` borrows the buffer as
+    `&[u32]` for the whole transfer, so writing to it meanwhile is undefined
+    behaviour; the channel has to be set up from a raw pointer, and the buffer
+    written with volatile writes. The RP drivers also convert words into a
+    32-word chunk buffer before the DMA sees them, so edits would have to
+    reach that buffer or skip the conversion.
+  - In return, `StepperDriver` would not need a method that reports
+    undelivered words.
 - Erasing PIO state machine types inside the RP drivers costs one `match` per
   DMA chunk of 32 words; the DMA channel is already erased by embassy-rp. The
   cost is to be measured on hardware.

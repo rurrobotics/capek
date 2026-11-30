@@ -181,9 +181,9 @@ Motion is split into three independent choices:
 
 | Strategy | How it works |
 |---|---|
-| `Buffered` (default) | Generates a short window ahead and discards the unsent part when a command changes the motion. |
-| `Realtime` | Computes each step just before the hardware needs it. |
-| `Precomputed` | Computes the whole move before it starts. |
+| `Realtime` (default) | Computes each step just before the hardware needs it. |
+| `Buffered` (planned) | Generates a short window ahead and discards the unsent part when a command changes the motion. |
+| `Precomputed` (planned) | Computes the whole move before it starts. |
 
 Step timings are streamed to the hardware. The RP backend uses PIO and DMA,
 so pulse timing never depends on the CPU, and both wheels stay synchronised
@@ -211,7 +211,7 @@ flowchart TB
     subgraph run["Run, once per 1 ms slice"]
         trajectory["Trajectory.advance<br/>distance s and speed v along the path"]
         axes["path.axes<br/>position of every wheel at s"]
-        stepgen["StepGen.slice<br/>one StepWord per step:<br/>direction and delay in ticks"]
+        stepgen["StepGen.feed<br/>one StepWord per step:<br/>direction and delay in ticks"]
     end
 
     subgraph hw["Hardware side"]
