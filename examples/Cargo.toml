@@ -22,5 +22,8 @@ embassy-executor = { version = "0.10.0", features = [
 ] }
 embassy-rp.workspace = true
 embassy-time.workspace = true
+# The pin traits a component of your own is generic over, as in own.rs.
+embedded-hal.workspace = true
+embedded-hal-async.workspace = true
 heapless.workspace = true
 panic-halt = "1.0.0"

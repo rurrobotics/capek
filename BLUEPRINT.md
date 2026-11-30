@@ -1408,7 +1408,7 @@ as work progresses.
 - [x] `feat(macros): generate topics, tasks, init, writers and trigger callbacks`
 - [x] `feat(macros): add #[capek::main]`
 - [x] `test(macros): add expansion snapshots`
-- [ ] `test(examples): add a component and a sensor of the user's own`
+- [x] `test(examples): add a component and a sensor of the user's own`
 
 ### M5: Link
 
