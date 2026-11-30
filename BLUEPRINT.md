@@ -1127,7 +1127,11 @@ Platform resources are allocated while the code is generated, so capek takes
 and binds only what its drivers use, and running out is a compile error.
 `robot!` does not do it: it hands the driver blocks, the names in
 `peripherals` and the `interrupts` lines to `::capek::__setup!`, the selected
-platform's setup macro, which the facade re-exports. On RP that is a proc
+platform's setup macro, which the facade re-exports. It calls it twice with
+the same blocks, and the allocation comes out the same both times:
+`__setup! { items Irqs; .. }` at module level writes the
+`bind_interrupts!`, and `__setup! { init p, ctx, Irqs; .. }` inside `init`
+binds `p`, `ctx` and each driver's name to the driver built from its block. On RP that is a proc
 macro in `capek-rp-macros`. It initialises the chip, writes the
 `bind_interrupts!` with only the PIO blocks and DMA channels in use plus the
 user's lines, and creates the `RpCtx` holding exactly those. It knows its own
@@ -1388,7 +1392,7 @@ as work progresses.
 - [x] `feat(macros): add #[capek::block]`
 - [x] `feat(core): make components, profiles and strategies blocks`
 - [x] `feat(rp): make the stepper drivers blocks`
-- [ ] `feat(rp): add the setup macro in capek-rp-macros`
+- [x] `feat(rp): add the setup macro in capek-rp-macros`
 - [ ] `docs(examples): build the expansion with blocks and the setup macro`
 - [ ] `feat(macros): parse robot! blocks`
 - [ ] `feat(macros): generate topics, tasks and init`

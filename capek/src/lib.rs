@@ -43,6 +43,13 @@ pub use capek_rp::{
     __capek_block_fourwire_PioFourWire as FourWire, __capek_block_stepdir_PioStepDir as StepDir,
 };
 
+/// The selected platform's setup macro, which `robot!` hands its driver
+/// blocks to: it allocates their resources, binds their interrupts and
+/// builds them.
+#[cfg(any(feature = "rp2040", feature = "rp2350"))]
+#[doc(hidden)]
+pub use capek_rp::setup as __setup;
+
 /// Waits on the selected platform's clock.
 pub type Delay = <Selected as Platform>::Delay;
 

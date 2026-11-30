@@ -54,8 +54,8 @@ treated as errors.
 
 ```sh
 cargo fmt --all --check
-RUSTFLAGS="-D warnings" cargo clippy -p capek-core -p capek-proto -p capek-macros --all-targets
-cargo test -p capek-core -p capek-proto -p capek-macros
+RUSTFLAGS="-D warnings" cargo clippy -p capek-core -p capek-proto -p capek-macros -p capek-rp-macros --all-targets
+cargo test -p capek-core -p capek-proto -p capek-macros -p capek-rp-macros
 RUSTFLAGS="-D warnings" cargo clippy -p capek-examples --features rp2040 --target thumbv6m-none-eabi
 RUSTFLAGS="-D warnings" cargo clippy -p capek-examples --features rp2350 --target thumbv8m.main-none-eabihf
 RUSTFLAGS="-D warnings" cargo build -p capek-examples --release --features rp2040 --target thumbv6m-none-eabi

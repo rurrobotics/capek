@@ -32,6 +32,11 @@ pub use pulse::PulseTimer;
 pub use servo::PwmServo;
 pub use stepdir::PioStepDir;
 
+/// The setup macro `robot!` calls through `::capek::__setup!`, and the HAL
+/// its output names.
+#[doc(hidden)]
+pub use {capek_rp_macros::setup, embassy_rp};
+
 use embassy_rp::Peri;
 use embassy_rp::gpio::{self, AnyPin, Input, Output};
 

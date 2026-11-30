@@ -1,0 +1,21 @@
+[package]
+name = "capek-rp-macros"
+description = "The RP setup macro for capek: allocates PIO and DMA resources and binds their interrupts."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+proc-macro = true
+
+# The chip whose resources are allocated, selected through capek-rp. Without
+# either, the macro allocates for the RP2040, so host tests need no feature.
+[features]
+rp2350 = []
+rp2040 = []
+
+[dependencies]
+proc-macro2.workspace = true
+quote.workspace = true
+syn.workspace = true

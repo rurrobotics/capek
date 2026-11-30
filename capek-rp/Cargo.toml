@@ -7,12 +7,13 @@ license.workspace = true
 repository.workspace = true
 
 [features]
-rp2350 = ["embassy-rp/rp235xa"]
-rp2040 = ["embassy-rp/rp2040", "dep:portable-atomic"]
+rp2350 = ["embassy-rp/rp235xa", "capek-rp-macros/rp2350"]
+rp2040 = ["embassy-rp/rp2040", "dep:portable-atomic", "capek-rp-macros/rp2040"]
 
 [dependencies]
 capek-core.workspace = true
 capek-macros.workspace = true
+capek-rp-macros.workspace = true
 embassy-futures.workspace = true
 embassy-time.workspace = true
 # `unstable-pac` lets PioStepDir read a DMA channel's live transfer count, to

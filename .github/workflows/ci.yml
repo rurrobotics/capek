@@ -19,8 +19,8 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
-      - run: cargo clippy -p capek-core -p capek-proto -p capek-macros --all-targets
-      - run: cargo test -p capek-core -p capek-proto -p capek-macros
+      - run: cargo clippy -p capek-core -p capek-proto -p capek-macros -p capek-rp-macros --all-targets
+      - run: cargo test -p capek-core -p capek-proto -p capek-macros -p capek-rp-macros
 
   cross:
     runs-on: ubuntu-latest

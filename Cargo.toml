@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["capek", "capek-core", "capek-macros", "capek-proto", "capek-rp", "examples"]
+members = ["capek", "capek-core", "capek-macros", "capek-proto", "capek-rp", "capek-rp-macros", "examples"]
 
 [workspace.package]
 version = "0.1.0"
@@ -16,6 +16,7 @@ capek-core = { path = "capek-core" }
 capek-proto = { path = "capek-proto" }
 capek-macros = { path = "capek-macros" }
 capek-rp = { path = "capek-rp" }
+capek-rp-macros = { path = "capek-rp-macros" }
 critical-section = "1.2.0"
 embassy-futures = "0.1.2"
 embassy-rp = { version = "0.10.0", default-features = false }
