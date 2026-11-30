@@ -32,7 +32,8 @@ pub use pulse::PulseTimer;
 pub use servo::PwmServo;
 pub use stepdir::PioStepDir;
 
-use embassy_rp::gpio::{Input, Output};
+use embassy_rp::Peri;
+use embassy_rp::gpio::{self, AnyPin, Input, Output};
 
 /// The RP2040 and RP2350 platform: names this crate's driver for every kind
 /// of component.
@@ -49,4 +50,22 @@ impl capek_core::platform::Platform for Rp {
     type Input = Input<'static>;
     type Output = Output<'static>;
     type Delay = embassy_time::Delay;
+}
+
+/// Any GPIO pin, its number erased, for an optional pin field of a block,
+/// such as a stepper driver's enable pin: a pin of any number converts into
+/// it, so the block needs no type parameter for a pin it may not have.
+pub struct GpioPin<'d>(Peri<'d, AnyPin>);
+
+impl<'d, P: gpio::Pin> From<Peri<'d, P>> for GpioPin<'d> {
+    fn from(pin: Peri<'d, P>) -> Self {
+        GpioPin(pin.into())
+    }
+}
+
+impl<'d> GpioPin<'d> {
+    /// The pin itself.
+    pub fn into_inner(self) -> Peri<'d, AnyPin> {
+        self.0
+    }
 }

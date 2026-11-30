@@ -38,7 +38,8 @@
 //! driver.finish().await;
 //! ```
 
-use crate::ctx::{RpCtx, Slot, SmSlot, variants};
+use crate::GpioPin;
+use crate::ctx::{PioBlock, RpCtx, Slot, SmSlot, variants};
 use crate::pio_stepper::{self, END, Feeder, Inner, Machine, from_slot};
 use capek_core::driver::{StepWord, StepperDriver};
 use embassy_rp::Peri;
@@ -201,3 +202,44 @@ impl StepperDriver for PioStepDir<'_> {
         self.feeder.take_unsent()
     }
 }
+
+#[capek_macros::block(at = crate::stepdir, crate = ::capek_core)]
+impl<'d> PioStepDir<'d> {
+    fn block<S: PioPin + 'd, D: PioPin + 'd>(
+        ctx: &mut RpCtx<'d>,
+        step: Peri<'d, S>,
+        dir: Peri<'d, D>,
+        #[into] en: Option<GpioPin<'d>>,
+        sm: Option<(PioBlock, u8)>,
+        dma: Option<u8>,
+    ) -> Self {
+        let dma = match dma {
+            Some(n) => ctx.take_dma_at(n).expect("the DMA channel is not in RpCtx"),
+            None => ctx.take_dma().expect("RpCtx has no free DMA channel"),
+        };
+        let sm = match sm {
+            Some((block, n)) => ctx
+                .take_sm_at(block, n)
+                .expect("the state machine is not in RpCtx"),
+            None => ctx.take_sm().expect("RpCtx has no free state machine"),
+        };
+        let driver = Self::from_parts(sm, dma, step, dir);
+        match en {
+            Some(en) => driver.with_enable(en.into_inner()),
+            None => driver,
+        }
+    }
+}
+
+/// The block resolves to the driver on `'static` pins, the type `Rp` names.
+const _: () = {
+    use capek_core::block::{Fill, Resolve};
+    use embassy_rp::peripherals::{PIN_5, PIN_6};
+    type Built = <<<PioStepDir!(Block) as Fill<PioStepDir!(fields::step), Peri<'static, PIN_6>>>::Out
+        as Fill<PioStepDir!(fields::dir), Peri<'static, PIN_5>>>::Out
+        as Resolve<RpCtx<'static>>>::Out;
+    fn same(built: Built) -> PioStepDir<'static> {
+        built
+    }
+    let _ = same;
+};

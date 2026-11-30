@@ -35,6 +35,14 @@ pub type StepDir = <Selected as Platform>::StepDir;
 /// Stepper driver for four coil pins on the selected platform.
 pub type FourWire = <Selected as Platform>::FourWire;
 
+// The block lookups of the platform's drivers under the aliases' names, so
+// `driver: StepDir { .. }` in `robot!` reaches the selected driver's block.
+#[cfg(any(feature = "rp2040", feature = "rp2350"))]
+#[doc(hidden)]
+pub use capek_rp::{
+    __capek_block_fourwire_PioFourWire as FourWire, __capek_block_stepdir_PioStepDir as StepDir,
+};
+
 /// Waits on the selected platform's clock.
 pub type Delay = <Selected as Platform>::Delay;
 
@@ -63,3 +71,17 @@ pub type Drivetrain<P, D = StepDir, S = motion::strategy::Realtime> =
 /// A proximity sensor on an [`Hcsr04`], unfiltered, unless another filter or
 /// distance sensor is named, waiting on the platform's [`Delay`].
 pub type Proximity<F = filter::NoFilter, S = Hcsr04> = capek_core::Proximity<S, F, Delay>;
+
+// Every block `robot!` names through the facade has its lookup here: the
+// drivers' under their aliases, the core's through the glob re-export.
+#[cfg(any(feature = "rp2040", feature = "rp2350"))]
+const _: () = {
+    type _Blocks = (
+        StepDir!(Block),
+        FourWire!(Block),
+        Stepper!(Block),
+        Drivetrain!(Block),
+        Button!(Block),
+        Proximity!(Block),
+    );
+};

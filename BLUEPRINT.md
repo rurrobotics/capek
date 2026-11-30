@@ -345,7 +345,7 @@ left: Stepper {
 },
 conveyor: Stepper {
     steps_per_rev: 2048,
-    driver: FourWire { coils: [PIN_2, PIN_3, PIN_4, PIN_5], mode: HalfStep },
+    driver: FourWire { coils: (PIN_2, PIN_3, PIN_4, PIN_5), mode: HalfStep },
 },
 lift: Stepper {
     steps_per_rev: 200,
@@ -385,6 +385,10 @@ lift: Stepper {
   or a PIO program of your own. A whole PIO block is the smallest unit it
   takes. Each state machine comes with the block's shared `Common`, to load
   programs and claim pins, and with the PIO interrupt flag of the same number.
+- `PioStepDir` and `PioFourWire` are blocks. An optional pin, such as `en:`,
+  is a `GpioPin`, which any pin converts into, so the driver needs no type
+  parameter for a pin it may not have; `sm` and `dma` name exact resources,
+  and the next free ones are taken otherwise.
 - `RpCtx` implements the `capek_core::ctx` traits: `embassy_time::Delay`,
   embassy-rp input and output pins, and `PulseTimer`, the same types `Rp`
   names, so a part a core builder makes from it has the facade's type.
@@ -1051,8 +1055,10 @@ A field value is one of three things, decided by its shape:
 
 - A nested `Type { .. }` block is a part: a child component or, under
   `driver:`, a driver. It is built first and passed to its parent.
-- An all-caps identifier such as `PIN_6`, `PIO1` or `DMA_CH1` is a peripheral
-  and becomes `p.NAME`.
+- An all-caps identifier such as `PIN_6`, anywhere in a field value, is a
+  peripheral and becomes `p.NAME`, so `coils: (PIN_2, PIN_3, PIN_4, PIN_5)` is
+  a tuple of four pins. The `pio`, `sm` and `dma` fields of a platform driver
+  are read by the platform's setup macro instead.
 - Anything else is an ordinary Rust expression.
 
 Driver fields go in the `driver:` block, component fields beside it, as
@@ -1381,7 +1387,7 @@ as work progresses.
 - [x] `feat(core): add Resolve, Commanded and Sensor traits`
 - [x] `feat(macros): add #[capek::block]`
 - [x] `feat(core): make components, profiles and strategies blocks`
-- [ ] `feat(rp): make the stepper drivers blocks`
+- [x] `feat(rp): make the stepper drivers blocks`
 - [ ] `feat(rp): add the setup macro in capek-rp-macros`
 - [ ] `docs(examples): build the expansion with blocks and the setup macro`
 - [ ] `feat(macros): parse robot! blocks`

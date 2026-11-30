@@ -39,7 +39,7 @@
 //! driver.finish().await;
 //! ```
 
-use crate::ctx::{RpCtx, Slot, SmSlot, variants};
+use crate::ctx::{PioBlock, RpCtx, Slot, SmSlot, variants};
 use crate::pio_stepper::{self, Feeder, Inner, Machine, from_slot};
 use capek_core::driver::{StepWord, StepperDriver};
 use embassy_rp::Peri;
@@ -305,5 +305,29 @@ impl StepperDriver for PioFourWire<'_> {
     /// first, to take the phase from the coils.
     fn take_undelivered(&mut self) -> u32 {
         self.feeder.take_unsent()
+    }
+}
+
+#[capek_macros::block(at = crate::fourwire, crate = ::capek_core)]
+impl<'d> PioFourWire<'d> {
+    #[allow(clippy::type_complexity)]
+    fn block<A: PioPin + 'd, B: PioPin + 'd, C: PioPin + 'd, D: PioPin + 'd>(
+        ctx: &mut RpCtx<'d>,
+        coils: (Peri<'d, A>, Peri<'d, B>, Peri<'d, C>, Peri<'d, D>),
+        mode: Mode,
+        sm: Option<(PioBlock, u8)>,
+        dma: Option<u8>,
+    ) -> Self {
+        let dma = match dma {
+            Some(n) => ctx.take_dma_at(n).expect("the DMA channel is not in RpCtx"),
+            None => ctx.take_dma().expect("RpCtx has no free DMA channel"),
+        };
+        let sm = match sm {
+            Some((block, n)) => ctx
+                .take_sm_at(block, n)
+                .expect("the state machine is not in RpCtx"),
+            None => ctx.take_sm().expect("RpCtx has no free state machine"),
+        };
+        Self::from_parts(sm, dma, coils, mode)
     }
 }
