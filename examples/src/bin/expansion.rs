@@ -107,8 +107,8 @@ async fn __capek_main(mut robot: Ninja) {
 mod topics {
     use super::*;
 
-    /// The `drive` mutex. Its profile type comes from the `profile:` block of
-    /// the drivetrain it commands.
+    /// The `drive` mutex. `robot!` will write its type as the `Command` of
+    /// the drivetrain's resolved type, which is `DriveCommand<SCurve>`.
     pub static DRIVE: CommandMutex<DriveCommand<SCurve>, PerWriterHold> =
         CommandMutex::new(PerWriterHold::new());
 }
@@ -119,11 +119,11 @@ mod topics {
 const ROBOT: WriterId = WriterId::new(0);
 const PROXIMITY: WriterId = WriterId::new(1);
 
-// Only the resources the drivers use are bound. The macro allocated them
-// while expanding, in order: each step/dir driver takes the next state
-// machine, PIO0 0 and 1, and the next DMA channel, 0 and 1. Running out is
-// the macro's compile error at the driver that did not fit. Lines from the
-// block's `interrupts` section are added here, and one capek also uses is
+// Written by the platform's setup macro, which binds only the resources the
+// drivers use. It allocated them in order: each step/dir driver takes the
+// next state machine, PIO0 0 and 1, and the next DMA channel, 0 and 1.
+// Running out is its compile error at the driver that did not fit. Lines from
+// the block's `interrupts` section are added here, and one capek also uses is
 // merged into capek's line.
 bind_interrupts!(pub struct Irqs {
     PIO0_IRQ_0 => pio::InterruptHandler<PIO0>;
