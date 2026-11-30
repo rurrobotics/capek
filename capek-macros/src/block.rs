@@ -339,7 +339,10 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
             ),
             field_name.span(),
         );
-        let (ty_unset, val_unset, set_out, set_fill) = match &field.kind {
+        // The type a field contributes: a generic field's comes from its value
+        // or default, a concrete field's is its own whatever it is filled with,
+        // so a converted value or an unknown one still resolves.
+        let (ty_impls, val_unset, set_out, set_fill) = match &field.kind {
             Kind::Generic { default } => {
                 let unset = default.as_ref().map(|(ty, expr)| {
                     (
@@ -353,7 +356,15 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
                     )
                 });
                 let (ty_unset, val_unset) = unset.unzip();
-                (ty_unset, val_unset, quote!(__T), quote!(self.0))
+                (
+                    quote! {
+                        impl<__T> #ty_trait for #block::Set<__T> { type Out = __T; }
+                        #ty_unset
+                    },
+                    val_unset,
+                    quote!(__T),
+                    quote!(self.0),
+                )
             }
             Kind::Concrete { default, .. } => {
                 let ty = static_lifetimes(&field.ty);
@@ -366,7 +377,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
                     }
                 });
                 (
-                    Some(quote!(impl #ty_trait for #block::Unset { type Out = #ty; })),
+                    quote!(impl<__S> #ty_trait for __S { type Out = #ty; }),
                     val_unset,
                     quote!(__T),
                     quote!(self.0),
@@ -375,11 +386,11 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
             Kind::Optional { inner, .. } => {
                 let inner = static_lifetimes(inner);
                 (
-                    Some(quote! {
-                        impl #ty_trait for #block::Unset {
+                    quote! {
+                        impl<__S> #ty_trait for __S {
                             type Out = ::core::option::Option<#inner>;
                         }
-                    }),
+                    },
                     Some(quote! {
                         impl #val_trait for #block::Unset {
                             type Out = ::core::option::Option<#inner>;
@@ -402,11 +413,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
                 type Out;
             }
 
-            impl<__T> #ty_trait for #block::Set<__T> {
-                type Out = #set_out;
-            }
-
-            #ty_unset
+            #ty_impls
 
             #[diagnostic::on_unimplemented(message = #missing)]
             pub trait #val_trait {

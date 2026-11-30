@@ -130,6 +130,16 @@ fn type_follows_the_context_and_optional_fields_default_to_none() {
     assert_eq!(named.name, Some(Name("status")));
 }
 
+#[test]
+fn a_concrete_field_keeps_its_type_whatever_fills_it() {
+    // `robot!` fills `name` with the type of the value it is given, a
+    // `&str`, which the setter converts into a `Name`.
+    type Built =
+        <<Lamp!(Block) as Fill<Lamp!(fields::name), &'static str>>::Out as Resolve<Host>>::Out;
+    let lamp: Built = Lamp!(build)(<Lamp!(Block)>::new().name("status").pin(3), &mut Host);
+    assert_eq!(lamp.name, Some(Name("status")));
+}
+
 /// Plain data with a lifetime in a concrete field.
 #[derive(Debug, PartialEq)]
 pub struct Tag<'a> {
